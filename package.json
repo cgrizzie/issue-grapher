@@ -1,0 +1,111 @@
+{
+  "name": "github-issue-graph",
+  "displayName": "GitHub Issue Graph",
+  "description": "Visualise GitHub issues and pull requests as an interactive graph: sub-issues, blocked-by dependencies, closing PRs and cross-references.",
+  "version": "0.2.4",
+  "publisher": "local",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cgrizzie/shinybear"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "github",
+    "issues",
+    "graph",
+    "dependencies",
+    "visualization"
+  ],
+  "activationEvents": [
+    "onWebviewPanel:issueGraph.panel"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "issueGraph.open",
+        "title": "Open Issue Graph",
+        "category": "GitHub Issue Graph",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "issueGraph.openForRepo",
+        "title": "Open Issue Graph for Repository\u2026",
+        "category": "GitHub Issue Graph"
+      },
+      {
+        "command": "issueGraph.refresh",
+        "title": "Refresh",
+        "category": "GitHub Issue Graph",
+        "icon": "$(refresh)"
+      }
+    ],
+    "configuration": {
+      "title": "GitHub Issue Graph",
+      "properties": {
+        "issueGraph.maxItems": {
+          "type": "number",
+          "default": 400,
+          "minimum": 10,
+          "maximum": 5000,
+          "description": "Maximum number of issues (and, separately, pull requests) to load, most recently updated first."
+        },
+        "issueGraph.includePullRequests": {
+          "type": "boolean",
+          "default": true,
+          "description": "Load pull requests as nodes so 'closes' links and PR references appear in the graph."
+        },
+        "issueGraph.states": {
+          "type": "string",
+          "enum": [
+            "all",
+            "open"
+          ],
+          "default": "all",
+          "description": "Which items to fetch from GitHub. Closed items can also be hidden in the graph toolbar."
+        },
+        "issueGraph.githubHost": {
+          "type": "string",
+          "default": "github.com",
+          "description": "GitHub host. Set to your GitHub Enterprise Server hostname to use GHES (uses the 'github-enterprise' auth provider)."
+        }
+      }
+    },
+    "menus": {
+      "editor/title": [
+        {
+          "command": "issueGraph.refresh",
+          "when": "activeWebviewPanelId == 'issueGraph.panel'",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "issueGraph.refresh",
+          "when": "activeWebviewPanelId == 'issueGraph.panel'"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "copy-media": "node scripts/copy-media.js",
+    "compile": "npm run copy-media && tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "vscode:prepublish": "npm run compile",
+    "package": "vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "1.85.0",
+    "@vscode/vsce": "^3.2.0",
+    "cytoscape": "^3.30.0",
+    "typescript": "^5.4.0"
+  }
+}
