@@ -4,6 +4,19 @@ See how your GitHub issues and pull requests connect, without leaving the editor
 
 ![A busy repository in the force-directed layout, with titles hidden (Quiet mode)](media/screenshot-overview.png)
 
+## Build & install
+
+```bash
+npm install
+npm run compile          # copies cytoscape into media/ and compiles TypeScript
+npx vsce package --no-dependencies
+code --install-extension github-issue-graph-0.3.0.vsix
+```
+
+`npm test` runs the data-layer tests (`src/test/`) against a fake GitHub endpoint.
+
+For development, open this folder in VS Code and press **F5** to launch an Extension Development Host.
+
 ## What it shows
 
 | Link | Drawn as | Where it comes from |
@@ -74,19 +87,6 @@ It also loads the items outside that window that open items depend on: an open i
 | `issueGraph.githubHost` | `github.com` | Set to a GitHub Enterprise Server host. This uses the `github-enterprise` sign-in. |
 
 GitHub Enterprise Server versions without sub-issues or dependencies are detected automatically. Those link types are skipped and a note appears in the status line.
-
-## Build & install
-
-```bash
-npm install
-npm run compile          # copies cytoscape into media/ and compiles TypeScript
-npx vsce package --no-dependencies
-code --install-extension github-issue-graph-0.3.0.vsix
-```
-
-`npm test` runs the data-layer tests (`src/test/`) against a fake GitHub endpoint.
-
-For development, open this folder in VS Code and press **F5** to launch an Extension Development Host.
 
 ## How it works
 
