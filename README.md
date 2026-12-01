@@ -37,6 +37,14 @@ Node colour shows state: green = open, purple = closed as done or merged, grey =
    - The **toggles** show or hide closed items, unlinked items, and each link type. By default, closed items are shown and *Mentions* links are hidden, since those are the noisiest.
    - **Layouts:** Hierarchy (the default: epics → sub-issues → PRs, left to right), Force-directed (clusters), Concentric (most-linked items in the middle), Grid. In Hierarchy, pull requests always sit to the right of (below) the issues they link to: each PR goes one level past the deepest issue it links to, and an issue linked only through a PR starts its own tree beside that PR's tree, rather than hanging off the PR. Each connected group is kept together, and the groups are packed into columns that fit the panel's shape.
 
+Clicking an item focuses on it, with its details alongside:
+
+![An issue in focus, with its parent, blocker and closing PR, and the details panel](media/screenshot-details.png)
+
+With items pinned, the graph opens on just those items and what they link to:
+
+![The Pinned view: three pinned items and their links](media/screenshot-pinned.png)
+
 ## Staying up to date
 
 An open graph checks GitHub every minute (`issueGraph.pollIntervalSeconds`) and fetches only the issues and PRs updated since the newest one it already has. Changed items update in place. New items appear next to something they link to, and the view, including a focused one, stays where it is. The footer shows when the graph last synced, or "sync failed" (hover for the reason). Hidden panels skip polls and catch up as soon as they're shown again.

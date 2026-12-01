@@ -100,7 +100,8 @@
           label: 'data(label)',
           color: theme.fg,
           'font-size': 11,
-          'font-family': v('--vscode-font-family', 'sans-serif'),
+          // Cytoscape rejects quoted family names, which VS Code's font list uses on Windows and Linux ("Segoe UI").
+          'font-family': v('--vscode-font-family', 'sans-serif').replace(/["']/g, ''),
           'text-valign': 'bottom',
           'text-margin-y': 4,
           'text-wrap': 'ellipsis',
