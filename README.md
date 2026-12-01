@@ -2,7 +2,7 @@
 
 See how your GitHub issues and pull requests connect, without leaving the editor.
 
-![Hierarchy view](media/screenshot-hierarchy.png)
+![A busy repository in the force-directed layout, with titles hidden (Quiet mode)](media/screenshot-overview.png)
 
 ## What it shows
 
@@ -36,6 +36,10 @@ Node colour shows state: green = open, purple = closed as done or merged, grey =
    - The **PR filter** shows *PRs on open issues* by default: only pull requests linked to at least one open issue, through a link type that's switched on. Switch it to *All PRs* or *No PRs*.
    - The **toggles** show or hide closed items, unlinked items, and each link type. By default, closed items are shown and *Mentions* links are hidden, since those are the noisiest.
    - **Layouts:** Hierarchy (the default: epics → sub-issues → PRs, left to right), Force-directed (clusters), Concentric (most-linked items in the middle), Grid. In Hierarchy, pull requests always sit to the right of (below) the issues they link to: each PR goes one level past the deepest issue it links to, and an issue linked only through a PR starts its own tree beside that PR's tree, rather than hanging off the PR. Each connected group is kept together, and the groups are packed into columns that fit the panel's shape.
+
+The Hierarchy layout, with epics, their sub-issues, and the PRs that close them:
+
+![Hierarchy layout](media/screenshot-hierarchy.png)
 
 Clicking an item focuses on it, with its details alongside:
 
