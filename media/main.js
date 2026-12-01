@@ -5,17 +5,18 @@
   // Surface any webview error in VS Code, so problems are visible rather than silent.
   window.addEventListener('error', e => vscode.postMessage({ type: 'webviewError', message: `${e.message} (${(e.filename || '').split('/').pop()}:${e.lineno})` }));
   window.addEventListener('unhandledrejection', e => vscode.postMessage({ type: 'webviewError', message: String(e.reason) }));
-  const init = /** @type {{owner:string, repo:string}} */ (window.__INIT__);
-  const FILTERS_VERSION = 3; // bump when defaults change
+  const init = /** @type {{owner:string, repo:string, version:string, pins?:number[]}} */ (window.__INIT__);
+  const FILTERS_VERSION = 4; // bump when defaults change
   const saved = vscode.getState() || {};
   const filters = Object.assign(
     {
       showClosed: true,
-      showPRs: true,
+      prs: 'open', // 'all' | 'open' (only PRs linked to an open issue) | 'none'
       showIsolated: false,
       label: '',
       layout: 'breadthfirst',
       isolate: true,
+      quiet: false, // hide titles until hovered
       depth: 1,
       edges: { subissue: true, blocks: true, closes: true, mentions: false },
     },
@@ -24,6 +25,11 @@
   );
   const persist = () => vscode.setState({ owner: init.owner, repo: init.repo, filters, filtersVersion: FILTERS_VERSION });
 
+  /** Pinned items (ids), saved per repository by the extension. */
+  const pins = new Set((init.pins || []).map(String));
+  /** The Pinned view (vs All): pinned items and what they link to. The default whenever something is pinned. */
+  let pinnedView = pins.size > 0;
+
   /** @type {any} */ let data = null;
   /** @type {Map<string, any>} */ let byId = new Map();
   let searchTerm = '';
@@ -31,9 +37,12 @@
   /**
    * Focus mode: when a node is selected (and "Focus" is on) only it and its neighbourhood are shown,
    * laid out around it. `savedPos`/`pan`/`zoom` remember the full graph so it can be restored exactly.
-   * @type {null | {savedPos: Map<string, {x:number,y:number}>, pan: any, zoom: number, stale: boolean}}
+   * `shown` is what the full graph was showing, so an update knows which saved positions are meaningful.
+   * @type {null | {savedPos: Map<string, {x:number,y:number}>, shown: Set<string>, pan: any, zoom: number, stale: boolean}}
    */
   let focus = null;
+
+  const $ = id => /** @type {HTMLInputElement} */ (document.getElementById(id));
 
   // ------------------------------------------------------------------ theme
   const css = getComputedStyle(document.body);
@@ -68,6 +77,7 @@
   };
   const nodeColor = n => (n.kind === 'pr' && n.state === 'closed' ? PR_CLOSED_COLOR : STATE_COLOR[n.state] || '#888');
   const isDone = n => n.state !== 'open' && n.state !== 'draft';
+  const labelOf = n => `${pins.has(n.id) ? '📌 ' : ''}${n.kind === 'pr' ? 'PR ' : ''}#${n.number} ${n.title}`;
 
   // ------------------------------------------------------------------ cytoscape
   const cy = cytoscape({
@@ -107,6 +117,10 @@
       { selector: 'node.done', style: { 'background-opacity': 0.65 } },
       { selector: 'node:selected', style: { 'border-width': 3, 'border-color': theme.focus } },
       { selector: 'node.match', style: { 'border-width': 3, 'border-color': '#d29922' } },
+      // Quiet mode: titles hidden, except on the item under the pointer, the selected one and the focused one.
+      { selector: 'node.quiet', style: { 'text-opacity': 0 } },
+      { selector: 'node.quiet.hover, node.quiet:selected, node.quiet.root', style: { 'text-opacity': 1, 'z-index': 10 } },
+      { selector: 'node.pinned', style: { 'underlay-color': '#d29922', 'underlay-opacity': 0.45, 'underlay-padding': 7, 'underlay-shape': 'ellipse' } },
       {
         selector: 'edge',
         style: {
@@ -143,12 +157,25 @@
   cy.on('zoom', updateIcons);
 
   // ------------------------------------------------------------------ build / filter
-  function render(newData, { keepPositions }) {
+  /**
+   * `incremental`: the data is an update of what's shown. Items keep their places, items that newly
+   * appear are put next to something they link to, and the view (including a focused one) stays put.
+   */
+  function render(newData, { keepPositions, incremental = false }) {
     const wasFocused = !!focus;
     const oldView = focus ? { pan: focus.pan, zoom: focus.zoom } : null;
     let oldPos = new Map();
-    if (focus) oldPos = focus.savedPos; // positions of the full graph, not the focused sub-layout
-    else if (keepPositions) cy.nodes().forEach(n => oldPos.set(n.id(), { ...n.position() }));
+    let shown = new Set();
+    /** Where the focused view has its items now, so an update animates from there rather than from the full graph. */
+    const focusPos = new Map();
+    if (focus) {
+      oldPos = new Map(focus.savedPos); // positions of the full graph, not the focused sub-layout
+      shown = focus.shown;
+      cy.nodes().not('.off').forEach(n => focusPos.set(n.id(), { ...n.position() }));
+    } else if (keepPositions) {
+      cy.nodes().forEach(n => oldPos.set(n.id(), { ...n.position() }));
+      shown = new Set(visible().nodes().map(n => n.id()));
+    }
     if (currentLayout) currentLayout.stop();
     focus = null;
 
@@ -159,6 +186,7 @@
       degree.set(e.source, (degree.get(e.source) || 0) + 1);
       degree.set(e.target, (degree.get(e.target) || 0) + 1);
     }
+    if (incremental) placeNewNodes(oldPos, shown);
 
     cy.batch(() => {
       cy.elements().remove();
@@ -167,14 +195,14 @@
           group: 'nodes',
           data: {
             id: n.id,
-            label: `${n.kind === 'pr' ? 'PR ' : ''}#${n.number} ${n.title}`,
+            label: labelOf(n),
             color: nodeColor(n),
             shape: n.kind === 'pr' ? 'diamond' : 'ellipse',
             icon: ICON[n.kind],
             // Diamonds look smaller than circles of the same box size, so scale them up a little.
             size: (18 + Math.min(26, Math.sqrt(degree.get(n.id) || 0) * 6)) * (n.kind === 'pr' ? 1.3 : 1),
           },
-          classes: isDone(n) ? 'done' : '',
+          classes: [isDone(n) ? 'done' : '', pins.has(n.id) ? 'pinned' : '', filters.quiet ? 'quiet' : ''].join(' '),
           position: oldPos.get(n.id),
         })),
       );
@@ -183,11 +211,11 @@
 
     populateLabels();
     updateIcons();
-    const allKnown = keepPositions && data.nodes.every(n => oldPos.has(n.id));
+    const allKnown = incremental || (keepPositions && data.nodes.every(n => oldPos.has(n.id)));
     if (selectedId && !byId.has(selectedId)) selectedId = null;
     if (wasFocused && selectedId && filters.isolate) {
       applyFilters({ relayout: false });
-      enterFocus(selectedId);
+      enterFocus(selectedId, { startPos: focusPos, keepView: incremental });
       focus.stale = !allKnown;
       focus.pan = oldView.pan;
       focus.zoom = oldView.zoom;
@@ -200,8 +228,48 @@
     } else hideDetails();
   }
 
+  /**
+   * Give items that weren't on screen before an update a spot beside something they link to, so an update
+   * doesn't re-lay out (and scramble) the whole graph. Positions of items that were hidden mean nothing, so
+   * those are placed afresh too. Anything with nothing to sit beside goes in a row under the graph.
+   */
+  function placeNewNodes(pos, shown) {
+    for (const id of [...pos.keys()]) if (!shown.has(id)) pos.delete(id);
+    const fresh = data.nodes.filter(n => !pos.has(n.id));
+    if (!fresh.length || !pos.size) return;
+    const stacked = new Map();
+    // Two passes, so an item can sit beside another new item placed in the first.
+    for (let pass = 0; pass < 2; pass++) {
+      for (const n of fresh) {
+        if (pos.has(n.id)) continue;
+        const e = data.edges.find(e => (e.source === n.id && pos.has(e.target)) || (e.target === n.id && pos.has(e.source)));
+        if (!e) continue;
+        const anchor = e.source === n.id ? e.target : e.source;
+        const k = (stacked.get(anchor) || 0) + 1;
+        stacked.set(anchor, k);
+        const a = pos.get(anchor);
+        // PRs and items the anchor points at go to its right (further down the hierarchy), others to its left.
+        const right = n.kind === 'pr' || e.source === anchor;
+        const p = { x: a.x + (right ? 1 : -1) * HIER_COL, y: a.y + (k - 1) * HIER_ROW };
+        // Step down past anything already there.
+        const taken = () => [...pos.values()].some(q => Math.abs(q.x - p.x) < HIER_COL / 2 && Math.abs(q.y - p.y) < HIER_ROW * 0.8);
+        while (taken()) p.y += HIER_ROW / 2;
+        pos.set(n.id, p);
+      }
+    }
+    const all = [...pos.values()];
+    let x = Math.min(...all.map(p => p.x));
+    const y = Math.max(...all.map(p => p.y)) + 2 * HIER_ROW;
+    for (const n of fresh) {
+      if (pos.has(n.id)) continue;
+      pos.set(n.id, { x, y });
+      x += HIER_COL * 0.8;
+    }
+  }
+
   function applyFilters({ relayout }) {
     if (!data) return;
+    refreshPrFilter();
     if (focus && selectedId) {
       // Re-derive the focused view under the new filters; the full graph is re-laid out on exit.
       if (relayout) focus.stale = true;
@@ -215,13 +283,20 @@
       // 1. Node-level filters.
       const base = cy.nodes().filter(el => {
         const n = byId.get(el.id());
-        return (filters.showClosed || !isDone(n)) && (filters.showPRs || n.kind !== 'pr');
+        return passesBase(n);
       });
       cy.nodes().not(base).addClass('hidden');
       // 2. Edge-type filters.
       cy.edges().forEach(e => {
         if (!filters.edges[e.data('type')] || e.source().hasClass('hidden') || e.target().hasClass('hidden')) e.addClass('hidden');
       });
+      // 2b. Pinned view: pinned items plus whatever they link to directly.
+      if (pinnedView && pins.size) {
+        const pinned = cy.nodes().filter(el => pins.has(el.id()));
+        const keep = pinned.union(pinned.connectedEdges().not('.hidden').connectedNodes());
+        cy.nodes().not(keep).addClass('hidden');
+        cy.edges().filter(e => e.source().hasClass('hidden') || e.target().hasClass('hidden')).addClass('hidden');
+      }
       // 3. Label filter: matching nodes plus their direct neighbours (dimmed) for context.
       if (filters.label) {
         const matching = base.filter(el => labelMatch(byId.get(el.id())));
@@ -234,7 +309,7 @@
       // 4. Unlinked nodes.
       if (!filters.showIsolated) {
         cy.nodes().not('.hidden').forEach(n => {
-          if (n.connectedEdges().not('.hidden').length === 0) n.addClass('hidden');
+          if (!pins.has(n.id()) && n.connectedEdges().not('.hidden').length === 0) n.addClass('hidden');
         });
       }
     });
@@ -250,7 +325,26 @@
 
   /** Does this item pass the closed/PR toggles? (Label + unlinked filters don't apply inside focus mode.) */
   function passesBase(n) {
-    return (filters.showClosed || !isDone(n)) && (filters.showPRs || n.kind !== 'pr');
+    if (pins.has(n.id)) return true; // pinned items always show
+    return (filters.showClosed || !isDone(n)) && prAllowed(n);
+  }
+
+  /** PRs linked to an open issue by a link type that's switched on. Refreshed by refreshPrFilter(). */
+  let prsOnOpenIssues = new Set();
+  function refreshPrFilter() {
+    prsOnOpenIssues = new Set();
+    for (const e of data.edges) {
+      if (!filters.edges[e.type]) continue;
+      const a = byId.get(e.source);
+      const b = byId.get(e.target);
+      if (a.kind === 'pr' && b.kind === 'issue' && b.state === 'open') prsOnOpenIssues.add(a.id);
+      if (b.kind === 'pr' && a.kind === 'issue' && a.state === 'open') prsOnOpenIssues.add(b.id);
+    }
+  }
+
+  function prAllowed(n) {
+    if (n.kind !== 'pr' || filters.prs === 'all') return true;
+    return filters.prs === 'open' && prsOnOpenIssues.has(n.id);
   }
 
   let currentLayout = null;
@@ -263,6 +357,12 @@
     const eles = visible();
     if (eles.nodes().length === 0) return;
     const big = eles.nodes().length > 250;
+    if (filters.layout === 'breadthfirst') {
+      const pos = hierarchyPositions(eles);
+      currentLayout = eles.layout({ name: 'preset', positions: n => pos.get(n.id()), animate: !big, animationDuration: 400, fit: true, padding: 30 });
+      currentLayout.run();
+      return;
+    }
     const opts = {
       cose: {
         name: 'cose',
@@ -277,19 +377,6 @@
         randomize: true,
         padding: 30,
       },
-      breadthfirst: {
-        name: 'breadthfirst',
-        // Undirected BFS from hand-picked roots, so PRs hang off the issue they close
-        // instead of becoming roots themselves.
-        directed: false,
-        roots: hierarchyRoots(eles),
-        spacingFactor: 1.25,
-        avoidOverlap: true,
-        animate: !big,
-        padding: 30,
-        // Flow left → right: each depth is a column, so labels don't collide.
-        transform: (_node, pos) => ({ x: pos.y * 2.2, y: pos.x * 0.7 }),
-      },
       concentric: {
         name: 'concentric',
         concentric: n => n.degree(false),
@@ -301,6 +388,153 @@
     }[filters.layout];
     currentLayout = eles.layout(opts);
     currentLayout.run();
+  }
+
+  const HIER_COL = 280;
+  const HIER_ROW = 56;
+
+  /**
+   * Hierarchy layout: a left-to-right tree in which pull requests always sit below issues.
+   * Issues form the tree, grown from the top-level parents/blockers (see hierarchyRoots). Each PR then
+   * sits one level below the deepest issue it links to, so no issue ever hangs off a PR; issues joined
+   * only through a PR start trees of their own. PRs linked to no issue form their own small trees.
+   * @returns {Map<string, {x:number, y:number}>}
+   */
+  function hierarchyPositions(eles) {
+    const isPr = id => byId.get(id).kind === 'pr';
+    const nodes = eles.nodes();
+    const edges = eles.edges();
+    const depth = new Map();
+    const parent = new Map();
+    const rel = new Map(); // relation to the parent, for ordering siblings
+    const links = (n, within) =>
+      n.connectedEdges().intersection(within).map(e => ({ other: (e.source().same(n) ? e.target() : e.source()).id(), type: e.data('type') }));
+    /** Breadth-first from `roots` over `within`, giving each newly reached node a depth and a parent. */
+    const grow = (roots, within) => {
+      const queue = roots.map(r => r.id());
+      queue.forEach(id => depth.set(id, 0));
+      for (let i = 0; i < queue.length; i++) {
+        const id = queue[i];
+        for (const { other, type } of links(cy.getElementById(id), within)) {
+          if (depth.has(other)) continue;
+          depth.set(other, depth.get(id) + 1);
+          parent.set(other, id);
+          rel.set(other, type);
+          queue.push(other);
+        }
+      }
+    };
+
+    // 1. Issues.
+    const issueEdges = edges.filter(e => !isPr(e.source().id()) && !isPr(e.target().id()));
+    grow(hierarchyRoots(nodes.filter(n => !isPr(n.id())).union(issueEdges)).toArray(), issueEdges);
+
+    // 2. PRs, one level below the deepest placed item they link to. The first round can only anchor on
+    //    issues; later rounds pick up PRs linked only to PRs placed before them.
+    let pending = nodes.filter(n => isPr(n.id())).toArray();
+    for (let placed = true; placed && pending.length; ) {
+      const round = new Map();
+      pending = pending.filter(pr => {
+        let best = null;
+        for (const { other, type } of links(pr, edges)) {
+          const d = depth.get(other);
+          if (d === undefined) continue;
+          if (!best || d > best.d || (d === best.d && byId.get(other).number < byId.get(best.id).number)) best = { d, id: other, type };
+        }
+        if (best) round.set(pr.id(), best);
+        return !best;
+      });
+      for (const [id, b] of round) {
+        depth.set(id, b.d + 1);
+        parent.set(id, b.id);
+        rel.set(id, b.type);
+      }
+      placed = round.size > 0;
+    }
+
+    // 3. PRs that reach no issue: each group grows from its best-connected PR.
+    if (pending.length) {
+      const rest = cy.collection(pending);
+      const restEdges = edges.filter(e => rest.has(e.source()) && rest.has(e.target()));
+      const roots = rest.union(restEdges).components().map(c => c.nodes().max(n => n.connectedEdges().intersection(restEdges).length).ele);
+      grow(roots, restEdges);
+    }
+
+    // Tidy tree: leaves take successive rows, a parent sits level with the middle of its children.
+    const children = new Map();
+    for (const [id, p] of parent) (children.get(p) || children.set(p, []).get(p)).push(id);
+    const bySibling = (a, b) =>
+      Number(isPr(a)) - Number(isPr(b)) || IN_ORDER[rel.get(a)] - IN_ORDER[rel.get(b)] || byId.get(a).number - byId.get(b).number;
+    const size = new Map();
+    const sizeOf = id => {
+      if (!size.has(id)) size.set(id, (children.get(id) || []).reduce((s, c) => s + sizeOf(c), 1));
+      return size.get(id);
+    };
+    const pos = new Map();
+    let y = 0;
+    const place = id => {
+      const kids = (children.get(id) || []).sort(bySibling);
+      const x = depth.get(id) * HIER_COL;
+      if (!kids.length) {
+        pos.set(id, { x, y });
+        y += HIER_ROW;
+        return;
+      }
+      kids.forEach(place);
+      pos.set(id, { x, y: (pos.get(kids[0]).y + pos.get(kids[kids.length - 1]).y) / 2 });
+    };
+    const byNumber = (a, b) => byId.get(a).number - byId.get(b).number;
+    const linked = (id, placed) => links(cy.getElementById(id), edges).some(l => placed.has(l.other));
+
+    // Each connected group is laid out as one block, so links never cross between blocks and every PR
+    // stays right of the issues it links to.
+    const blocks = eles
+      .components()
+      .map(c => c.nodes().map(n => n.id()))
+      .sort((a, b) => b.length - a.length || Math.min(...a.map(Number)) - Math.min(...b.map(Number)));
+    for (const ids of blocks) {
+      y = 0;
+      const roots = ids.filter(id => !parent.has(id));
+      // An issue whose only links are to PRs is a root with no children; it goes right after the tree holding those PRs.
+      const childless = roots.filter(id => !children.has(id)).sort(byNumber);
+      for (const id of roots.filter(id => children.has(id)).sort((a, b) => sizeOf(b) - sizeOf(a) || byNumber(a, b))) {
+        place(id);
+        for (const a of childless) if (!pos.has(a) && linked(a, pos)) place(a);
+        y += HIER_ROW * 0.6; // gap between trees in a block
+      }
+      for (const a of childless) if (!pos.has(a)) place(a);
+    }
+
+    // Pack the blocks into columns, biggest first, so the whole graph roughly matches the panel's shape
+    // instead of making one long strip.
+    const dims = blocks.map(ids => {
+      const ps = ids.map(id => pos.get(id));
+      const x0 = Math.min(...ps.map(p => p.x));
+      const y0 = Math.min(...ps.map(p => p.y));
+      const w = Math.max(...ps.map(p => p.x)) - x0 + HIER_COL * 0.9;
+      const h = Math.max(...ps.map(p => p.y)) - y0 + HIER_ROW * 1.6;
+      return { ids, x0, y0, w, h };
+    });
+    const aspect = Math.min(4, Math.max(0.5, cy.width() / Math.max(1, cy.height())));
+    const area = dims.reduce((s, d) => s + d.w * d.h, 0);
+    const colHeight = Math.max(Math.max(0, ...dims.map(d => d.h)), Math.sqrt(area / aspect));
+    let colX = 0;
+    let colY = 0;
+    let colW = 0;
+    for (const d of dims) {
+      if (colY > 0 && colY + d.h > colHeight) {
+        colX += colW;
+        colY = 0;
+        colW = 0;
+      }
+      for (const id of d.ids) {
+        const p = pos.get(id);
+        pos.set(id, { x: p.x - d.x0 + colX, y: p.y - d.y0 + colY });
+      }
+      colY += d.h;
+      colW = Math.max(colW, d.w);
+    }
+    return pos;
   }
 
   /** One or more roots per connected component: top-level parents/blockers, else the best-connected issue. */
@@ -374,16 +608,28 @@
    * Show only `id` and everything within `filters.depth` hops of it, laid out as columns:
    * things pointing at it (parent, blocked by, closed by, mentioned by) on the left,
    * things it points at (sub-issues, blocks, closes, mentions) on the right.
+   * `startPos`: where to animate items from (an update re-entering focus passes the focused positions).
+   * `keepView`: leave pan and zoom as they are instead of centring on the item.
    */
-  function enterFocus(id) {
+  function enterFocus(id, { startPos = null, keepView = false } = {}) {
     const root = cy.getElementById(id);
     if (!root.length) return;
     if (currentLayout) currentLayout.stop();
     cy.stop(true, false);
+    refreshPrFilter();
     if (!focus) {
       const savedPos = new Map();
       cy.nodes().forEach(n => savedPos.set(n.id(), { ...n.position() }));
-      focus = { savedPos, pan: { ...cy.pan() }, zoom: cy.zoom(), stale: false };
+      const shown = new Set(visible().nodes().map(n => n.id()));
+      focus = { savedPos, shown, pan: { ...cy.pan() }, zoom: cy.zoom(), stale: false };
+    }
+    if (startPos) {
+      cy.batch(() =>
+        cy.nodes().forEach(n => {
+          const p = startPos.get(n.id());
+          if (p) n.position(p);
+        }),
+      );
     }
 
     // BFS outward, assigning each node a column.
@@ -461,8 +707,7 @@
       animate: true,
       animationDuration: 350,
       fit: false,
-      zoom,
-      pan: { x: cy.width() / 2, y: cy.height() / 2 },
+      ...(keepView ? {} : { zoom, pan: { x: cy.width() / 2, y: cy.height() / 2 } }),
     });
     currentLayout.run();
 
@@ -498,9 +743,51 @@
     }
   }
 
-  function selectNode(id) {
+  // ------------------------------------------------------------------ back
+  /**
+   * Views to go back to: what was selected, whether it was focused, and the full graph's pan and zoom.
+   * Every change of selection records one; panning and zooming alone don't.
+   * @type {{selectedId: string|null, focused: boolean, pan: any, zoom: number}[]}
+   */
+  const history = [];
+  const MAX_HISTORY = 50;
+
+  function remember() {
+    history.push({
+      selectedId,
+      focused: !!focus,
+      pan: { ...(focus ? focus.pan : cy.pan()) },
+      zoom: focus ? focus.zoom : cy.zoom(),
+    });
+    if (history.length > MAX_HISTORY) history.shift();
+    updateBack();
+  }
+
+  function goBack() {
+    let s;
+    do s = history.pop();
+    while (s && s.selectedId && !byId.has(s.selectedId)); // skip items an update removed
+    updateBack();
+    if (!s) return;
+    if (s.selectedId) selectNode(s.selectedId, { record: false, view: s.focused ? null : s });
+    else {
+      clearSelection({ record: false });
+      animateView({ pan: s.pan, zoom: s.zoom });
+    }
+  }
+
+  function updateBack() {
+    $('back').disabled = history.length === 0;
+  }
+
+  /**
+   * `record: false` when going back, so it doesn't add to the history.
+   * `view`: pan and zoom to restore instead of centring on the item (unfocused views only).
+   */
+  function selectNode(id, { record = true, view = null } = {}) {
     const el = cy.getElementById(id);
     if (!el.length) return;
+    if (record && id !== selectedId) remember();
     selectedId = id;
     tooltip.classList.add('hidden'); // the node is about to move out from under the pointer
     cy.nodes().unselect();
@@ -514,12 +801,17 @@
     }
     if (focus) exitFocus({ quiet: true });
     updateEmphasis();
+    if (view) {
+      animateView({ zoom: view.zoom, pan: view.pan });
+      return;
+    }
     const zoom = Math.max(cy.zoom(), 1);
     const p = el.position();
     animateView({ zoom, pan: { x: cy.width() / 2 - p.x * zoom, y: cy.height() / 2 - p.y * zoom } });
   }
 
-  function clearSelection() {
+  function clearSelection({ record = true } = {}) {
+    if (record && selectedId) remember();
     selectedId = null;
     cy.nodes().unselect();
     hideDetails();
@@ -527,11 +819,24 @@
     else updateEmphasis();
   }
 
+  /** "synced 14:05" in the footer, or "sync failed" (with the reason on hover) after a failed background poll. */
+  let syncNote = { text: '', title: '' };
+  const when = iso => {
+    const d = new Date(iso);
+    const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString()} ${time}`;
+  };
+
   function updateCounts() {
     const vn = visible().nodes().length;
     const ve = visible().edges().length;
-    document.getElementById('counts').textContent =
-      (data ? `${vn} shown of ${data.nodes.length} items · ${ve} links · ` : '') + `v${init.version}`;
+    const counts = document.getElementById('counts');
+    counts.textContent =
+      (data ? `${vn} shown of ${data.nodes.length} items · ${ve} links · ` : '') +
+      (pins.size ? `${pins.size} pinned · ` : '') +
+      (syncNote.text ? `${syncNote.text} · ` : '') +
+      `v${init.version}`;
+    counts.title = syncNote.title;
   }
 
   // ------------------------------------------------------------------ details panel
@@ -601,6 +906,7 @@
       <div class="actions">
         <button data-action="open">Open on GitHub</button>
         <button class="secondary" data-action="copy">Copy link</button>
+        <button class="secondary" data-action="pin" title="Pin or unpin (P)">${pins.has(n.id) ? 'Unpin' : '📌 Pin'}</button>
       </div>
       ${rel || '<p class="muted">No linked issues or pull requests.</p>'}
     `;
@@ -622,6 +928,7 @@
     const action = t.getAttribute('data-action');
     if (action === 'close') clearSelection(); else if (action === 'open') vscode.postMessage({ type: 'openUrl', url: n.url });
     else if (action === 'copy') vscode.postMessage({ type: 'copy', text: n.url });
+    else if (action === 'pin') togglePin(n.id);
     else if (t.hasAttribute('data-goto')) selectNode(t.getAttribute('data-goto'));
   });
 
@@ -669,6 +976,7 @@
       n.kind === 'pr' ? 'PR' : 'Issue'
     } · ${stateLabel(n)}${n.labels.length ? ' · ' + n.labels.map(l => esc(l.name)).join(', ') : ''}</span>`;
     tooltip.classList.remove('hidden');
+    node.addClass('hover');
     // Hover preview only when nothing else is driving the emphasis.
     if (!searchTerm && !selectedId) visible().not(node.closedNeighborhood()).addClass('faded');
   });
@@ -677,25 +985,80 @@
     tooltip.style.left = `${e.clientX + 14}px`;
     tooltip.style.top = `${e.clientY + 14}px`;
   });
-  cy.on('mouseout', 'node', () => {
+  cy.on('mouseout', 'node', ev => {
     tooltip.classList.add('hidden');
+    ev.target.removeClass('hover');
     if (!searchTerm && !selectedId) cy.elements().removeClass('faded');
   });
 
+  /** Quiet mode hides item titles; hovering an item shows its title. */
+  function setQuiet(on) {
+    filters.quiet = on;
+    $('quiet').checked = on;
+    persist();
+    cy.batch(() => cy.nodes().toggleClass('quiet', on));
+  }
+
+  // ------------------------------------------------------------------ pins
+  function togglePin(id) {
+    if (pins.has(id)) pins.delete(id);
+    else pins.add(id);
+    vscode.postMessage({ type: 'pins', pins: [...pins].map(Number) });
+    const el = cy.getElementById(id);
+    el.data('label', labelOf(byId.get(id)));
+    el.toggleClass('pinned', pins.has(id));
+    if (!pins.size) pinnedView = false;
+    syncPinnedToggle();
+    if (selectedId === id) showDetails(id);
+    // The pinned view's contents changed. (Focus mode re-lays it out when the full graph comes back.)
+    if (pinnedView || !pins.size) applyFilters({ relayout: true });
+    else updateCounts();
+  }
+
+  /** The Pinned | All switch: the current view is highlighted; Pinned is off until something is pinned. */
+  function syncPinnedToggle() {
+    $('viewPinned').classList.toggle('active', pinnedView);
+    $('viewAll').classList.toggle('active', !pinnedView);
+    $('viewPinned').setAttribute('aria-pressed', String(pinnedView));
+    $('viewAll').setAttribute('aria-pressed', String(!pinnedView));
+    $('viewPinned').disabled = pins.size === 0;
+    $('viewPinned').title = pins.size
+      ? `Your ${pins.size} pinned item${pins.size === 1 ? '' : 's'} and what they link to`
+      : 'Pin items (from the details panel, or press P) to show just them and what they link to';
+  }
+
+  function setView(pinned) {
+    // Leave a focused item first: switching views is about the whole picture.
+    if (focus) clearSelection();
+    if (pinned === pinnedView) return;
+    pinnedView = pinned;
+    syncPinnedToggle();
+    applyFilters({ relayout: true });
+  }
+
   // ------------------------------------------------------------------ toolbar
-  const $ = id => /** @type {HTMLInputElement} */ (document.getElementById(id));
   $('showClosed').checked = filters.showClosed;
-  $('showPRs').checked = filters.showPRs;
+  $('prs').value = filters.prs;
   $('showIsolated').checked = filters.showIsolated;
+  syncPinnedToggle();
+  $('viewPinned').addEventListener('click', () => setView(true));
+  $('viewAll').addEventListener('click', () => setView(false));
   $('layout').value = filters.layout;
   $('isolate').checked = filters.isolate;
+  $('quiet').checked = filters.quiet;
+  $('quiet').addEventListener('change', () => setQuiet($('quiet').checked));
   $('depth').value = String(filters.depth);
   $('depth').disabled = !filters.isolate;
   document.querySelectorAll('[data-edge]').forEach(el => {
     /** @type {HTMLInputElement} */ (el).checked = filters.edges[el.getAttribute('data-edge')] !== false;
   });
 
-  for (const key of ['showClosed', 'showPRs', 'showIsolated']) {
+  $('prs').addEventListener('change', () => {
+    filters.prs = $('prs').value;
+    persist();
+    applyFilters({ relayout: true });
+  });
+  for (const key of ['showClosed', 'showIsolated']) {
     $(key).addEventListener('change', () => {
       filters[key] = $(key).checked;
       persist();
@@ -736,12 +1099,34 @@
     if (focus && selectedId) enterFocus(selectedId);
   });
   $('showAll').addEventListener('click', () => clearSelection());
+  $('back').addEventListener('click', () => goBack());
+  // The mouse's back button.
+  window.addEventListener('mouseup', ev => {
+    if (ev.button === 3) {
+      ev.preventDefault();
+      goBack();
+    }
+  });
   window.addEventListener('keydown', ev => {
+    if (ev.altKey && ev.key === 'ArrowLeft') {
+      ev.preventDefault();
+      goBack();
+      return;
+    }
+    const typing = ev.target instanceof Element && ev.target.matches('input, select, textarea');
+    if ((ev.key === 'p' || ev.key === 'P') && !typing && !ev.ctrlKey && !ev.metaKey && !ev.altKey && selectedId) {
+      togglePin(selectedId);
+      return;
+    }
+    if ((ev.key === 'q' || ev.key === 'Q') && !typing && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      setQuiet(!filters.quiet);
+      return;
+    }
     // The search box handles its own Escape (clears the search).
     if (ev.key === 'Escape' && /** @type {HTMLElement} */ (ev.target).id !== 'search' && selectedId) clearSelection();
   });
   $('fit').addEventListener('click', () => animateView({ fit: { eles: visible(), padding: 30 } }, 250));
-  $('refresh').addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
+  $('refresh').addEventListener('click', ev => vscode.postMessage({ type: 'refresh', full: ev.shiftKey }));
 
   let searchTimer;
   function clearSearch() {
@@ -795,6 +1180,18 @@
     status.style.display = text ? '' : 'none';
   }
 
+  function dataNotes(cached) {
+    const notes = [];
+    if (cached) notes.push(`Showing cached data from ${new Date(data.fetchedAt).toLocaleString()} — refreshing…`);
+    if (data.truncated) notes.push('Only the most recently updated items were loaded (see the issueGraph.maxItems setting).');
+    if (data.unsupported.length) notes.push(`This server doesn't support: ${data.unsupported.join(', ')}.`);
+    if (pinnedView && pins.size && !data.nodes.some(n => pins.has(n.id)))
+      notes.push('None of the pinned items are loaded (see the issueGraph.maxItems setting). Click “All” to see the full graph.');
+    else if (!cached && visible().nodes().length === 0 && data.nodes.length > 0)
+      notes.push('No linked items match the current filters — try enabling “Closed” or “Unlinked”.');
+    return notes.join(' ');
+  }
+
   window.addEventListener('message', ev => {
     const msg = ev.data;
     switch (msg.type) {
@@ -805,16 +1202,21 @@
         setStatus(`⚠ ${msg.message}`, 'error');
         break;
       case 'data': {
-        render(msg.data, { keepPositions: !!data });
-        const notes = [];
-        if (msg.cached) notes.push(`Showing cached data from ${new Date(msg.data.fetchedAt).toLocaleString()} — refreshing…`);
-        if (msg.data.truncated) notes.push('Only the most recently updated items were loaded (see the issueGraph.maxItems setting).');
-        if (msg.data.unsupported.length) notes.push(`This server doesn't support: ${msg.data.unsupported.join(', ')}.`);
-        if (!msg.cached && visible().nodes().length === 0 && msg.data.nodes.length > 0)
-          notes.push('No linked items match the current filters — try enabling “Closed” or “Unlinked”.');
-        setStatus(notes.join(' '), msg.cached ? 'loading' : 'info');
+        syncNote = { text: `${msg.cached ? 'cached' : 'synced'} ${when(msg.data.fetchedAt)}`, title: '' };
+        render(msg.data, { keepPositions: !!data, incremental: !!msg.updated && !!data });
+        setStatus(dataNotes(msg.cached), msg.cached ? 'loading' : 'info');
         break;
       }
+      case 'synced':
+        // Nothing changed. Drop any "refreshing…" note but keep the standing ones.
+        syncNote = { text: `synced ${when(msg.at)}`, title: '' };
+        updateCounts();
+        if (data) setStatus(dataNotes(false), 'info');
+        break;
+      case 'syncError':
+        syncNote = { text: 'sync failed', title: msg.message };
+        updateCounts();
+        break;
     }
   });
 

@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { randomBytes } from 'crypto';
-import { fetchIssueGraph, GraphData } from './github';
+import { canUpdate, fetchIssueGraph, FetchOptions, GraphData, updateIssueGraph } from './github';
 
 export interface RepoTarget {
   owner: string;
@@ -9,9 +9,10 @@ export interface RepoTarget {
 
 type FromWebview =
   | { type: 'ready' }
-  | { type: 'refresh' }
+  | { type: 'refresh'; full?: boolean }
   | { type: 'openUrl'; url: string }
   | { type: 'copy'; text: string }
+  | { type: 'pins'; pins: number[] }
   | { type: 'webviewError'; message: string };
 
 /** One webview panel per repository. */
@@ -23,6 +24,8 @@ export class IssueGraphPanel {
   private readonly disposables: vscode.Disposable[] = [];
   private loading: AbortController | undefined;
   private data: GraphData | undefined;
+  private pollTimer: ReturnType<typeof setInterval> | undefined;
+  private lastSync = 0;
 
   static show(context: vscode.ExtensionContext, target: RepoTarget) {
     const key = keyOf(target);
@@ -45,9 +48,10 @@ export class IssueGraphPanel {
     new IssueGraphPanel(context, panel, target);
   }
 
-  static refreshActive() {
+  /** `full` re-fetches every item; otherwise only items updated since the last sync are fetched. */
+  static refreshActive(full = false) {
     if (IssueGraphPanel.active) {
-      IssueGraphPanel.active.load(true);
+      IssueGraphPanel.active.sync(full ? 'full' : 'update', 'user');
     } else {
       vscode.window.showInformationMessage('Open an issue graph first.');
     }
@@ -73,8 +77,31 @@ export class IssueGraphPanel {
     panel.onDidDispose(() => this.dispose(), null, this.disposables);
     panel.onDidChangeViewState(e => {
       if (e.webviewPanel.active) IssueGraphPanel.active = this;
+      // Catch up straight away when a hidden graph comes back after missing a poll.
+      const interval = this.pollIntervalMs();
+      if (e.webviewPanel.visible && interval && Date.now() - this.lastSync > interval) this.sync('update', 'background');
     }, null, this.disposables);
     panel.webview.onDidReceiveMessage((m: FromWebview) => this.onMessage(m), null, this.disposables);
+    vscode.workspace.onDidChangeConfiguration(e => {
+      if (e.affectsConfiguration('issueGraph.pollIntervalSeconds')) this.schedulePolling();
+    }, null, this.disposables);
+    this.schedulePolling();
+  }
+
+  private pollIntervalMs(): number {
+    const secs = vscode.workspace.getConfiguration('issueGraph').get<number>('pollIntervalSeconds', 60);
+    return secs > 0 ? Math.max(15, secs) * 1000 : 0;
+  }
+
+  private schedulePolling() {
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    this.pollTimer = undefined;
+    const interval = this.pollIntervalMs();
+    if (!interval) return;
+    // Hidden panels skip polls and catch up when shown again.
+    this.pollTimer = setInterval(() => {
+      if (this.panel.visible) this.sync('update', 'background');
+    }, interval);
   }
 
   private async onMessage(m: FromWebview) {
@@ -82,18 +109,24 @@ export class IssueGraphPanel {
       case 'ready': {
         // Show the cached graph immediately, then fetch fresh data in the background.
         const cached = this.context.globalState.get<GraphData>(this.cacheKey());
-        if (cached) this.post({ type: 'data', data: cached, cached: true });
-        this.load(false);
+        if (cached) {
+          this.data = cached;
+          this.post({ type: 'data', data: cached, cached: true });
+        }
+        this.sync('update', 'open');
         break;
       }
       case 'refresh':
-        this.load(true);
+        this.sync(m.full ? 'full' : 'update', 'user');
         break;
       case 'openUrl':
         if (/^https:\/\//.test(m.url)) vscode.env.openExternal(vscode.Uri.parse(m.url));
         break;
       case 'webviewError':
         vscode.window.showErrorMessage(`Issue graph view error: ${m.message}`);
+        break;
+      case 'pins':
+        await this.context.globalState.update(this.pinsKey(), m.pins);
         break;
       case 'copy':
         await vscode.env.clipboard.writeText(m.text);
@@ -102,51 +135,95 @@ export class IssueGraphPanel {
     }
   }
 
-  private async load(userInitiated: boolean) {
+  /**
+   * Sync with GitHub. An `update` fetches only items changed since the last sync, and falls back to a
+   * full fetch when there is nothing compatible to update. `background` syncs (polls) never prompt for
+   * sign-in, don't interrupt a sync already running, and report failures quietly.
+   */
+  private async sync(mode: 'full' | 'update', trigger: 'user' | 'open' | 'background') {
+    const background = trigger === 'background';
+    if (background && this.loading) return;
     this.loading?.abort();
     const ctrl = new AbortController();
     this.loading = ctrl;
+    try {
+      await this.doSync(mode, trigger, ctrl);
+    } finally {
+      if (this.loading === ctrl) this.loading = undefined;
+    }
+  }
+
+  private async doSync(mode: 'full' | 'update', trigger: 'user' | 'open' | 'background', ctrl: AbortController) {
+    const background = trigger === 'background';
     const cfg = vscode.workspace.getConfiguration('issueGraph');
     const host = cfg.get<string>('githubHost', 'github.com');
     const isDotCom = host === 'github.com';
 
-    this.post({ type: 'loading', message: 'Signing in to GitHub…' });
+    if (!background) this.post({ type: 'loading', message: 'Signing in to GitHub…' });
     let token: string;
     try {
-      const session = await vscode.authentication.getSession(isDotCom ? 'github' : 'github-enterprise', ['repo'], {
-        createIfNone: true,
-      });
+      const session = await vscode.authentication.getSession(
+        isDotCom ? 'github' : 'github-enterprise',
+        ['repo'],
+        background ? { silent: true } : { createIfNone: true },
+      );
+      if (!session) return; // background poll before the user has signed in
       token = session.accessToken;
     } catch (e) {
-      this.post({ type: 'error', message: `GitHub sign-in is required to load issues. (${(e as Error).message})` });
+      if (!background) this.post({ type: 'error', message: `GitHub sign-in is required to load issues. (${(e as Error).message})` });
       return;
     }
 
+    const opts: FetchOptions = {
+      owner: this.target.owner,
+      repo: this.target.repo,
+      token,
+      maxItems: cfg.get<number>('maxItems', 600),
+      includePullRequests: cfg.get<boolean>('includePullRequests', true),
+      onlyOpen: cfg.get<string>('states', 'all') === 'open',
+      apiUrl: isDotCom ? undefined : `https://${host}/api/graphql`,
+      signal: ctrl.signal,
+      onProgress: background ? undefined : message => this.post({ type: 'loading', message }),
+    };
+
     try {
-      const data = await fetchIssueGraph({
-        owner: this.target.owner,
-        repo: this.target.repo,
-        token,
-        maxItems: cfg.get<number>('maxItems', 400),
-        includePullRequests: cfg.get<boolean>('includePullRequests', true),
-        onlyOpen: cfg.get<string>('states', 'all') === 'open',
-        apiUrl: isDotCom ? undefined : `https://${host}/api/graphql`,
-        signal: ctrl.signal,
-        onProgress: message => this.post({ type: 'loading', message }),
-      });
-      if (ctrl.signal.aborted) return;
-      this.data = data;
-      await this.context.globalState.update(this.cacheKey(), data);
-      this.post({ type: 'data', data, cached: false });
-      if (userInitiated) vscode.window.setStatusBarMessage(`Issue graph refreshed (${data.nodes.length} items)`, 3000);
+      const prev = this.data;
+      if (mode === 'update' && canUpdate(prev, opts)) {
+        if (!background) this.post({ type: 'loading', message: 'Checking for updates…' });
+        const { data, changed } = await updateIssueGraph(prev, opts);
+        if (ctrl.signal.aborted) return;
+        await this.store(data);
+        if (changed) this.post({ type: 'data', data, cached: false, updated: changed });
+        else this.post({ type: 'synced', at: data.fetchedAt });
+        if (trigger === 'user') {
+          vscode.window.setStatusBarMessage(changed ? `Issue graph: ${changed} item${changed === 1 ? '' : 's'} updated` : 'Issue graph is up to date', 3000);
+        }
+      } else {
+        const data = await fetchIssueGraph(opts);
+        if (ctrl.signal.aborted) return;
+        await this.store(data);
+        this.post({ type: 'data', data, cached: false });
+        if (trigger === 'user') vscode.window.setStatusBarMessage(`Issue graph reloaded (${data.nodes.length} items)`, 3000);
+      }
     } catch (e) {
       if (ctrl.signal.aborted) return;
-      this.post({ type: 'error', message: (e as Error).message });
+      if (background) this.post({ type: 'syncError', message: (e as Error).message });
+      else this.post({ type: 'error', message: (e as Error).message });
     }
+  }
+
+  private async store(data: GraphData) {
+    this.data = data;
+    this.lastSync = Date.now();
+    await this.context.globalState.update(this.cacheKey(), data);
   }
 
   private post(msg: unknown) {
     this.panel.webview.postMessage(msg);
+  }
+
+  private pinsKey() {
+    return `issueGraph.pins:${keyOf(this.target)}`;
   }
 
   private cacheKey() {
@@ -167,6 +244,7 @@ export class IssueGraphPanel {
       owner: this.target.owner,
       repo: this.target.repo,
       version: this.context.extension.packageJSON.version,
+      pins: this.context.globalState.get<number[]>(this.pinsKey(), []),
     });
 
     return /* html */ `<!DOCTYPE html>
@@ -180,13 +258,22 @@ export class IssueGraphPanel {
 </head>
 <body>
   <header class="toolbar">
+    <div class="group segmented" role="group" aria-label="View">
+      <button id="viewPinned" title="Pinned items and what they link to">📌 Pinned</button>
+      <button id="viewAll" title="The whole graph">All</button>
+    </div>
     <div class="group">
+      <button id="back" class="secondary" title="Back to the previous view (Alt+←, or the mouse back button)" disabled>← Back</button>
       <input id="search" type="search" placeholder="Search #, title, label, @user…" spellcheck="false" />
       <select id="labelFilter" title="Filter by label"><option value="">All labels</option></select>
     </div>
     <div class="group toggles">
       <label title="Show closed / merged items"><input type="checkbox" id="showClosed" /> Closed</label>
-      <label title="Show pull requests"><input type="checkbox" id="showPRs" checked /> PRs</label>
+      <select id="prs" title="Which pull requests to show">
+        <option value="open">PRs on open issues</option>
+        <option value="all">All PRs</option>
+        <option value="none">No PRs</option>
+      </select>
       <label title="Show items with no relationships"><input type="checkbox" id="showIsolated" /> Unlinked</label>
     </div>
     <div class="group toggles">
@@ -196,6 +283,7 @@ export class IssueGraphPanel {
         <option value="2">2 hops</option>
         <option value="3">3 hops</option>
       </select>
+      <label title="Hide item titles; hover an item to see its title (Q)"><input type="checkbox" id="quiet" /> Quiet</label>
     </div>
     <div class="group toggles edges">
       <label class="edge-subissue"><input type="checkbox" data-edge="subissue" checked /> Sub-issue</label>
@@ -211,7 +299,7 @@ export class IssueGraphPanel {
         <option value="grid">Grid</option>
       </select>
       <button id="fit" title="Fit to view">Fit</button>
-      <button id="refresh" title="Reload from GitHub">Refresh</button>
+      <button id="refresh" title="Fetch items changed since the last sync (Shift+click reloads everything)">Refresh</button>
     </div>
   </header>
   <div id="status" class="status"></div>
@@ -239,6 +327,7 @@ export class IssueGraphPanel {
 
   private dispose() {
     this.loading?.abort();
+    if (this.pollTimer) clearInterval(this.pollTimer);
     IssueGraphPanel.panels.delete(keyOf(this.target));
     if (IssueGraphPanel.active === this) IssueGraphPanel.active = undefined;
     this.disposables.forEach(d => d.dispose());

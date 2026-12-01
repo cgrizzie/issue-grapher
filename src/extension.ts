@@ -13,6 +13,7 @@ export function activate(context: vscode.ExtensionContext) {
       if (target) IssueGraphPanel.show(context, target);
     }),
     vscode.commands.registerCommand('issueGraph.refresh', () => IssueGraphPanel.refreshActive()),
+    vscode.commands.registerCommand('issueGraph.reloadAll', () => IssueGraphPanel.refreshActive(true)),
     vscode.window.registerWebviewPanelSerializer(IssueGraphPanel.viewType, {
       async deserializeWebviewPanel(panel, state: { owner?: string; repo?: string } | undefined) {
         if (state?.owner && state?.repo) {

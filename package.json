@@ -2,7 +2,7 @@
   "name": "github-issue-graph",
   "displayName": "GitHub Issue Graph",
   "description": "Visualise GitHub issues and pull requests as an interactive graph: sub-issues, blocked-by dependencies, closing PRs and cross-references.",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "publisher": "local",
   "license": "MIT",
   "repository": {
@@ -45,6 +45,11 @@
         "title": "Refresh",
         "category": "GitHub Issue Graph",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "issueGraph.reloadAll",
+        "title": "Reload All Items",
+        "category": "GitHub Issue Graph"
       }
     ],
     "configuration": {
@@ -52,7 +57,7 @@
       "properties": {
         "issueGraph.maxItems": {
           "type": "number",
-          "default": 400,
+          "default": 600,
           "minimum": 10,
           "maximum": 5000,
           "description": "Maximum number of issues (and, separately, pull requests) to load, most recently updated first."
@@ -70,6 +75,12 @@
           ],
           "default": "all",
           "description": "Which items to fetch from GitHub. Closed items can also be hidden in the graph toolbar."
+        },
+        "issueGraph.pollIntervalSeconds": {
+          "type": "number",
+          "default": 60,
+          "minimum": 0,
+          "description": "How often an open graph checks GitHub for changed items, in seconds (minimum 15). Only items updated since the last check are fetched. 0 turns polling off."
         },
         "issueGraph.githubHost": {
           "type": "string",
@@ -90,6 +101,10 @@
         {
           "command": "issueGraph.refresh",
           "when": "activeWebviewPanelId == 'issueGraph.panel'"
+        },
+        {
+          "command": "issueGraph.reloadAll",
+          "when": "activeWebviewPanelId == 'issueGraph.panel'"
         }
       ]
     }
@@ -99,7 +114,8 @@
     "compile": "npm run copy-media && tsc -p ./",
     "watch": "tsc -watch -p ./",
     "vscode:prepublish": "npm run compile",
-    "package": "vsce package --no-dependencies"
+    "package": "vsce package --no-dependencies",
+    "test": "npm run compile && node --test out/test/*.test.js"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",

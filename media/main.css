@@ -69,6 +69,7 @@ button.secondary {
   background: var(--vscode-button-secondaryBackground);
 }
 button.secondary:hover { background: var(--vscode-button-secondaryHoverBackground); }
+button:disabled, button:disabled:hover { opacity: 0.45; cursor: default; background: var(--vscode-button-secondaryBackground); }
 
 /* ---------- status */
 .status {
@@ -207,4 +208,19 @@ kbd {
   padding: 0 3px;
   border: 1px solid currentColor;
   border-radius: 3px;
+}
+
+/* ---------- Pinned | All switch */
+.segmented { gap: 0; }
+.segmented button {
+  color: var(--vscode-button-secondaryForeground, #ccc);
+  background: var(--vscode-button-secondaryBackground, #3a3d41);
+  border-radius: 0;
+}
+.segmented button:first-child { border-radius: 2px 0 0 2px; }
+.segmented button:last-child { border-radius: 0 2px 2px 0; }
+.segmented button.active,
+.segmented button.active:hover {
+  color: var(--vscode-button-foreground, #fff);
+  background: var(--vscode-button-background, #0e639c);
 }
