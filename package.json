@@ -7,7 +7,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/cgrizzie/shinybear"
+    "url": "https://github.com/cgrizzie/issue-grapher"
   },
   "engines": {
     "vscode": "^1.85.0"
