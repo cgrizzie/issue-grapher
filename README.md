@@ -10,7 +10,7 @@ See how your GitHub issues and pull requests connect, without leaving the editor
 npm install
 npm run compile          # copies cytoscape into media/ and compiles TypeScript
 npx vsce package --no-dependencies
-code --install-extension github-issue-graph-0.3.0.vsix
+code --install-extension github-issue-graph-0.4.0.vsix
 ```
 
 `npm test` runs the data-layer tests (`src/test/`) against a fake GitHub endpoint.
@@ -62,6 +62,47 @@ With items pinned, the graph opens on just those items and what they link to:
 
 ![The Pinned view: three pinned items and their links](media/screenshot-pinned.png)
 
+## Following coding-agent sessions
+
+If you run coding agents such as Claude Code on the repository, the graph can show what each session is working on and follow the one you're talking to:
+
+- Items a session is working on get a 🤖, and the details panel lists the sessions under **Sessions**.
+- With **Follow session** on (the default), the graph focuses the epic of the session you last sent a prompt to, whenever that changes. Prompting the same session again doesn't move the graph, so browsing isn't undone. Turn it off to keep the graph still. The footer shows which session the graph is following.
+
+The epic is the session's explicit epic if it set one. Otherwise it's the top of the sub-issue tree that most of the session's issues sit under; a PR counts as the issue it closes.
+
+### Session files
+
+Sessions announce themselves by writing one JSON file per session into `issueGraph.sessions.folder` (default `~/.claude/issue-graph/sessions`). The extension only reads them. It ignores files it can't parse and sessions that haven't updated for `issueGraph.sessions.maxAgeHours`.
+
+```json
+{
+  "v": 1,
+  "sessionId": "5a1c…",
+  "repo": "owner/repo",
+  "label": "fix/7012-retry-backoff",
+  "epic": 6900,
+  "issues": [7012, 7040],
+  "lastPromptAt": "2026-12-07T18:52:35Z",
+  "updatedAt": "2026-12-07T18:52:35Z"
+}
+```
+
+| Field | |
+|---|---|
+| `sessionId`, `repo` | Required. `repo` is `owner/repo`; only graphs of that repository show the session. |
+| `label` | Shown in the graph, such as the branch name. |
+| `epic` | The epic the session was told it's on. Wins over `issues`. |
+| `issues` | Issues and PRs the session is working on, strongest evidence first. |
+| `lastPromptAt` | When the person last prompted the session. The most recent one, across all repositories, is the session the graph follows. |
+| `updatedAt` | When the file last changed. |
+
+Write the file atomically (write a temporary file, then rename it) and delete it when the session ends.
+
+### Claude Code
+
+A hook script for Claude Code that keeps these files up to date is in [`integrations/claude-code/`](integrations/claude-code/). It reads a session's issues from its worktree's branch and that branch's PR, and from `#N` mentions in prompts. `/epic <N>` sets the epic explicitly.
+
 ## Staying up to date
 
 An open graph checks GitHub every minute (`issueGraph.pollIntervalSeconds`) and fetches only the issues and PRs updated since the newest one it already has. Changed items update in place. New items appear next to something they link to, and the view, including a focused one, stays where it is. The footer shows when the graph last synced, or "sync failed" (hover for the reason). Hidden panels skip polls and catch up as soon as they're shown again.
@@ -84,6 +125,9 @@ It also loads the items outside that window that open items depend on: an open i
 | `issueGraph.includePullRequests` | `true` | Load PRs as nodes. |
 | `issueGraph.states` | `all` | `open` fetches only open items (faster on big repos). |
 | `issueGraph.pollIntervalSeconds` | `60` | How often to check for changed items (minimum 15). `0` turns polling off. |
+| `issueGraph.sessions.enabled` | `true` | Show and follow coding-agent sessions. |
+| `issueGraph.sessions.folder` | `~/.claude/issue-graph/sessions` | Where sessions write their files. |
+| `issueGraph.sessions.maxAgeHours` | `72` | Ignore sessions whose file hasn't changed for this long. |
 | `issueGraph.githubHost` | `github.com` | Set to a GitHub Enterprise Server host. This uses the `github-enterprise` sign-in. |
 
 GitHub Enterprise Server versions without sub-issues or dependencies are detected automatically. Those link types are skipped and a note appears in the status line.
@@ -91,6 +135,7 @@ GitHub Enterprise Server versions without sub-issues or dependencies are detecte
 ## How it works
 
 - `src/github.ts` makes paginated GitHub GraphQL calls (issues and PRs), parses references, and builds a de-duplicated graph. It keeps the links each item asserts, so an update can replace an item's links without refetching the rest. It doesn't depend on `vscode`, so it can be unit-tested with plain Node.
+- `src/sessions.ts` reads session files and works out which items each session names and which epic to follow. Like `github.ts`, it doesn't depend on `vscode`. `src/sessionWatcher.ts` watches the folder and tells every open graph.
 - `src/panel.ts` manages one webview per repo: sign-in, caching, a strict CSP, and messaging.
 - `media/main.js` is the webview UI, built on [Cytoscape.js](https://js.cytoscape.org/). It loads locally, so no CDN is needed.
 

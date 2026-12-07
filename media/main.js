@@ -17,6 +17,7 @@
       layout: 'breadthfirst',
       isolate: true,
       quiet: false, // hide titles until hovered
+      follow: true, // focus the active coding-agent session's epic when it changes
       depth: 1,
       edges: { subissue: true, blocks: true, closes: true, mentions: false },
     },
@@ -29,6 +30,16 @@
   const pins = new Set((init.pins || []).map(String));
   /** The Pinned view (vs All): pinned items and what they link to. The default whenever something is pinned. */
   let pinnedView = pins.size > 0;
+
+  /**
+   * Coding-agent sessions working on this repo, from the extension: what each names and where to focus.
+   * @type {{id:string, label:string, active:boolean, focus:string|null, items:string[]}[]}
+   */
+  let sessions = [];
+  /** Item id -> labels of the sessions working on it. */
+  let sessionsOn = new Map();
+  /** The session + item last followed, so the graph moves only when the active session's epic changes. */
+  let lastFollowed = null;
 
   /** @type {any} */ let data = null;
   /** @type {Map<string, any>} */ let byId = new Map();
@@ -77,7 +88,7 @@
   };
   const nodeColor = n => (n.kind === 'pr' && n.state === 'closed' ? PR_CLOSED_COLOR : STATE_COLOR[n.state] || '#888');
   const isDone = n => n.state !== 'open' && n.state !== 'draft';
-  const labelOf = n => `${pins.has(n.id) ? '📌 ' : ''}${n.kind === 'pr' ? 'PR ' : ''}#${n.number} ${n.title}`;
+  const labelOf = n => `${sessionsOn.has(n.id) ? '🤖 ' : ''}${pins.has(n.id) ? '📌 ' : ''}${n.kind === 'pr' ? 'PR ' : ''}#${n.number} ${n.title}`;
 
   // ------------------------------------------------------------------ cytoscape
   const cy = cytoscape({
@@ -835,6 +846,7 @@
     counts.textContent =
       (data ? `${vn} shown of ${data.nodes.length} items · ${ve} links · ` : '') +
       (pins.size ? `${pins.size} pinned · ` : '') +
+      (followedLabel() ? `following ${followedLabel()} · ` : '') +
       (syncNote.text ? `${syncNote.text} · ` : '') +
       `v${init.version}`;
     counts.title = syncNote.title;
@@ -901,6 +913,7 @@
       <dl>
         ${n.assignees.length ? `<dt>Assignees</dt><dd>${n.assignees.map(a => '@' + esc(a)).join(', ')}</dd>` : ''}
         ${n.milestone ? `<dt>Milestone</dt><dd>${esc(n.milestone)}</dd>` : ''}
+        ${sessionsOn.has(n.id) ? `<dt>Sessions</dt><dd>🤖 ${sessionsOn.get(n.id).map(esc).join(', ')}</dd>` : ''}
         <dt>Updated</dt><dd>${new Date(n.updatedAt).toLocaleString()}</dd>
         <dt>Comments</dt><dd>${n.comments}</dd>
       </dl>
@@ -1037,6 +1050,37 @@
     applyFilters({ relayout: true });
   }
 
+  // ------------------------------------------------------------------ sessions
+  function applySessions(next) {
+    sessions = next;
+    sessionsOn = new Map();
+    for (const s of sessions) for (const id of s.items) (sessionsOn.get(id) || sessionsOn.set(id, []).get(id)).push(s.label);
+    if (data) {
+      cy.batch(() => cy.nodes().forEach(el => el.data('label', labelOf(byId.get(el.id())))));
+      if (selectedId) showDetails(selectedId);
+    }
+    updateCounts();
+    follow();
+  }
+
+  /** The active session, when the graph is following it and it names something loaded. */
+  function followed() {
+    if (!filters.follow || !data) return null;
+    return sessions.find(s => s.active && s.focus && byId.has(s.focus)) || null;
+  }
+  const followedLabel = () => followed()?.label || '';
+
+  /** Focus the active session's epic, but only when that's changed since last time, so browsing isn't undone. */
+  function follow() {
+    const s = followed();
+    if (!s) return;
+    const key = `${s.id}:${s.focus}`;
+    if (key === lastFollowed) return;
+    lastFollowed = key;
+    if (searchTerm) clearSearch();
+    if (selectedId !== s.focus) selectNode(s.focus);
+  }
+
   // ------------------------------------------------------------------ toolbar
   $('showClosed').checked = filters.showClosed;
   $('prs').value = filters.prs;
@@ -1047,6 +1091,14 @@
   $('layout').value = filters.layout;
   $('isolate').checked = filters.isolate;
   $('quiet').checked = filters.quiet;
+  $('follow').checked = filters.follow;
+  $('follow').addEventListener('change', () => {
+    filters.follow = $('follow').checked;
+    persist();
+    lastFollowed = null; // turning it on jumps to the active session straight away
+    updateCounts();
+    follow();
+  });
   $('quiet').addEventListener('change', () => setQuiet($('quiet').checked));
   $('depth').value = String(filters.depth);
   $('depth').disabled = !filters.isolate;
@@ -1208,6 +1260,9 @@
         setStatus(dataNotes(msg.cached), msg.cached ? 'loading' : 'info');
         break;
       }
+      case 'sessions':
+        applySessions(msg.sessions);
+        break;
       case 'synced':
         // Nothing changed. Drop any "refreshing…" note but keep the standing ones.
         syncNote = { text: `synced ${when(msg.at)}`, title: '' };

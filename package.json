@@ -2,7 +2,7 @@
   "name": "github-issue-graph",
   "displayName": "GitHub Issue Graph",
   "description": "Visualise GitHub issues and pull requests as an interactive graph: sub-issues, blocked-by dependencies, closing PRs and cross-references.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "local",
   "license": "MIT",
   "repository": {
@@ -81,6 +81,22 @@
           "default": 60,
           "minimum": 0,
           "description": "How often an open graph checks GitHub for changed items, in seconds (minimum 15). Only items updated since the last check are fetched. 0 turns polling off."
+        },
+        "issueGraph.sessions.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the items coding-agent sessions (such as Claude Code) are working on, and let the graph follow the session you last prompted. Sessions announce themselves by writing files to issueGraph.sessions.folder."
+        },
+        "issueGraph.sessions.folder": {
+          "type": "string",
+          "default": "~/.claude/issue-graph/sessions",
+          "description": "Folder of session files, one JSON file per session. See the README for the format."
+        },
+        "issueGraph.sessions.maxAgeHours": {
+          "type": "number",
+          "default": 72,
+          "minimum": 1,
+          "description": "Ignore a session that hasn't updated its file for this many hours, such as one that crashed without removing it."
         },
         "issueGraph.githubHost": {
           "type": "string",

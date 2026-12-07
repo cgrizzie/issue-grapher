@@ -1,6 +1,8 @@
 import * as vscode from 'vscode';
 import { randomBytes } from 'crypto';
 import { canUpdate, fetchIssueGraph, FetchOptions, GraphData, updateIssueGraph } from './github';
+import { SessionWatcher } from './sessionWatcher';
+import { sessionViews } from './sessions';
 
 export interface RepoTarget {
   owner: string;
@@ -20,6 +22,8 @@ export class IssueGraphPanel {
   static readonly viewType = 'issueGraph.panel';
   private static readonly panels = new Map<string, IssueGraphPanel>();
   private static active: IssueGraphPanel | undefined;
+  /** Coding-agent sessions to show and follow; set on activation. */
+  static sessions: SessionWatcher | undefined;
 
   private readonly disposables: vscode.Disposable[] = [];
   private loading: AbortController | undefined;
@@ -85,6 +89,7 @@ export class IssueGraphPanel {
     vscode.workspace.onDidChangeConfiguration(e => {
       if (e.affectsConfiguration('issueGraph.pollIntervalSeconds')) this.schedulePolling();
     }, null, this.disposables);
+    IssueGraphPanel.sessions?.onDidChange(() => this.postSessions(), null, this.disposables);
     this.schedulePolling();
   }
 
@@ -113,6 +118,7 @@ export class IssueGraphPanel {
           this.data = cached;
           this.post({ type: 'data', data: cached, cached: true });
         }
+        this.postSessions();
         this.sync('update', 'open');
         break;
       }
@@ -193,8 +199,10 @@ export class IssueGraphPanel {
         const { data, changed } = await updateIssueGraph(prev, opts);
         if (ctrl.signal.aborted) return;
         await this.store(data);
-        if (changed) this.post({ type: 'data', data, cached: false, updated: changed });
-        else this.post({ type: 'synced', at: data.fetchedAt });
+        if (changed) {
+          this.post({ type: 'data', data, cached: false, updated: changed });
+          this.postSessions(); // a session's issue may have moved under another epic, or just appeared
+        } else this.post({ type: 'synced', at: data.fetchedAt });
         if (trigger === 'user') {
           vscode.window.setStatusBarMessage(changed ? `Issue graph: ${changed} item${changed === 1 ? '' : 's'} updated` : 'Issue graph is up to date', 3000);
         }
@@ -203,6 +211,7 @@ export class IssueGraphPanel {
         if (ctrl.signal.aborted) return;
         await this.store(data);
         this.post({ type: 'data', data, cached: false });
+        this.postSessions();
         if (trigger === 'user') vscode.window.setStatusBarMessage(`Issue graph reloaded (${data.nodes.length} items)`, 3000);
       }
     } catch (e) {
@@ -216,6 +225,12 @@ export class IssueGraphPanel {
     this.data = data;
     this.lastSync = Date.now();
     await this.context.globalState.update(this.cacheKey(), data);
+  }
+
+  /** Tells the webview which sessions work on this repo, what each names, and which one is active. */
+  private postSessions() {
+    const sessions = IssueGraphPanel.sessions?.sessions ?? [];
+    this.post({ type: 'sessions', sessions: sessionViews(sessions, keyOf(this.target), this.data) });
   }
 
   private post(msg: unknown) {
@@ -284,6 +299,7 @@ export class IssueGraphPanel {
         <option value="3">3 hops</option>
       </select>
       <label title="Hide item titles; hover an item to see its title (Q)"><input type="checkbox" id="quiet" /> Quiet</label>
+      <label title="Focus the epic of the coding-agent session you last prompted, whenever that changes"><input type="checkbox" id="follow" /> Follow session</label>
     </div>
     <div class="group toggles edges">
       <label class="edge-subissue"><input type="checkbox" data-edge="subissue" checked /> Sub-issue</label>
