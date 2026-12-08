@@ -18,6 +18,11 @@ export interface SessionFile {
   epic?: number | null;
   /** Issues and PRs the session is working on, strongest evidence first. */
   issues?: number[];
+  /**
+   * Weaker evidence, such as bare numbers in prompts ("merge 9554"), which may not be items at all.
+   * Used only when `epic` and `issues` give nothing, and only open items count.
+   */
+  loose?: number[];
   /** When the person last sent the session a prompt (ISO). The most recent one is the active session. */
   lastPromptAt?: string;
   updatedAt: string;
@@ -50,6 +55,7 @@ export function parseSession(text: string): SessionFile | undefined {
     label: typeof raw.label === 'string' && raw.label ? raw.label : undefined,
     epic: Number.isInteger(raw.epic) && raw.epic > 0 ? raw.epic : null,
     issues: nums(raw.issues),
+    loose: nums(raw.loose),
     lastPromptAt: typeof raw.lastPromptAt === 'string' ? raw.lastPromptAt : undefined,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date(0).toISOString(),
   };
@@ -115,8 +121,21 @@ export function rootOf(id: string, graph: GraphData): string {
 export function resolveFocus(s: SessionFile, graph: GraphData): string | null {
   const ids = new Set(graph.nodes.map(n => n.id));
   if (s.epic && ids.has(String(s.epic))) return String(s.epic);
+  const strong = (s.issues ?? []).filter(n => ids.has(String(n)));
+  return majorityRoot(strong.length ? strong : looseItems(s, graph).map(Number), graph);
+}
+
+/** The session's loose numbers that are open items in the graph. */
+function looseItems(s: SessionFile, graph: GraphData): string[] {
+  const open = new Set(graph.nodes.filter(n => n.state === 'open' || n.state === 'draft').map(n => n.id));
+  return (s.loose ?? []).map(String).filter(id => open.has(id));
+}
+
+/** The root most of `numbers` sit under; a tie goes to the root of the earlier number. */
+function majorityRoot(numbers: number[], graph: GraphData): string | null {
+  const ids = new Set(graph.nodes.map(n => n.id));
   const votes = new Map<string, { n: number; first: number }>();
-  (s.issues ?? []).forEach((num, i) => {
+  numbers.forEach((num, i) => {
     if (!ids.has(String(num))) return;
     const r = rootOf(String(num), graph);
     const v = votes.get(r) ?? { n: 0, first: i };
@@ -138,7 +157,8 @@ export function sessionViews(sessions: SessionFile[], repo: string, graph: Graph
   const ids = new Set(graph?.nodes.map(n => n.id) ?? []);
   return mine.map(s => {
     const focus = graph ? resolveFocus(s, graph) : null;
-    const items = [...new Set([...(s.epic ? [s.epic] : []), ...(s.issues ?? [])].map(String))].filter(id => ids.has(id));
+    const named = [...(s.epic ? [s.epic] : []), ...(s.issues ?? [])].map(String);
+    const items = [...new Set([...named, ...(graph ? looseItems(s, graph) : [])])].filter(id => ids.has(id));
     if (focus && !items.includes(focus)) items.unshift(focus);
     return { id: s.sessionId, label: s.label ?? s.sessionId.slice(0, 8), active: s === active, focus, items };
   });

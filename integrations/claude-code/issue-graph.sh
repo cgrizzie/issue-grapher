@@ -15,7 +15,8 @@
 #
 # Where the issues come from, strongest first: the epic set with /epic; the issues the branch's PR closes;
 # numbers in the branch name; the PR itself; #N or issue URLs in prompts. The extension climbs the
-# sub-issue tree from these to the epic.
+# sub-issue tree from these to the epic. Bare numbers in prompts ("merge 9554") go in `loose`, which the
+# extension uses only when nothing stronger is known.
 set -uo pipefail
 
 DIR="${ISSUE_GRAPH_SESSIONS_DIR:-$HOME/.claude/issue-graph/sessions}"
@@ -151,12 +152,17 @@ case "$event" in
     mentions=$( { grep -oE '(^|[^&[:alnum:]/])#[0-9]{2,6}\b' <<<"$prompt" | tr -dc '0-9\n'
       grep -oiE "github\.com/$repo/(issues|pull)/[0-9]+" <<<"$prompt" | grep -oE '[0-9]+$'; } \
       | jq -Rn '[inputs | select(length > 0) | tonumber]')
+    # Bare numbers ("merge 9554"): weaker, since they may be ports, counts or years. 4-6 digits that stand
+    # alone, not part of a path, version, time, URL or #mention.
+    loose=$(grep -oP '(?<![\w#&./:-])\d{4,6}(?![\w/:%-]|\.\d)' <<<"$prompt" | jq -Rn '[inputs | select(length > 0) | tonumber]')
     first_line=$(head -n1 <<<"$prompt" | cut -c1-48)
     apply "$sid" '
       .repo = (.repo // $repo) | .lastPromptAt = $now
       | .label = (.label // (if $first == "" then null else $first end))
-      | .mentioned = (((.mentioned // []) + $m) | uniq | .[:$max])' \
-      --arg repo "$repo" --arg first "$first_line" --argjson m "${mentions:-[]}" --argjson max "$MAX_MENTIONS"
+      | .mentioned = (((.mentioned // []) + $m) | uniq | .[:$max])
+      | .loose = (((.loose // []) + ($l - (.mentioned // []))) | uniq | .[:$max])' \
+      --arg repo "$repo" --arg first "$first_line" --argjson m "${mentions:-[]}" --argjson l "${loose:-[]}" \
+      --argjson max "$MAX_MENTIONS"
     # A PR may have been opened since we last looked.
     wt=$(jq -r '.worktree // empty' "$file")
     derived_at=$(jq -r '.derivedAt // "1970-01-01T00:00:00Z"' "$file")

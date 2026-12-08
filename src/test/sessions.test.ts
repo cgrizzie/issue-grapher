@@ -100,3 +100,16 @@ test('loadSessions skips stale and broken files, and a missing folder is empty',
   assert.deepEqual(await loadSessions(path.join(dir, 'missing'), now, 1), []);
   await fs.rm(dir, { recursive: true });
 });
+
+test('loose numbers count only when nothing stronger is known, and only open items', () => {
+  const withClosed = graph([1, 2, 3, 4, 10, 11, 20], [[1, 2, 'subissue'], [1, 3, 'subissue'], [3, 4, 'subissue'], [10, 11, 'subissue'], [20, 4, 'closes']], [20]);
+  (withClosed.nodes.find(n => n.id === '11') as { state: string }).state = 'completed';
+  // Only loose evidence: the open one leads to its epic; the closed one is ignored.
+  assert.equal(resolveFocus(session({ loose: [11, 4] }), withClosed), '1');
+  assert.equal(resolveFocus(session({ loose: [11] }), withClosed), null);
+  // Stronger evidence wins outright.
+  assert.equal(resolveFocus(session({ issues: [11], loose: [4, 2] }), withClosed), '10');
+  // Badges: open loose items only.
+  const [v] = sessionViews([session({ loose: [11, 2, 999] })], 'o/r', withClosed);
+  assert.deepEqual(v.items, ['1', '2']);
+});

@@ -15,7 +15,8 @@ type FromWebview =
   | { type: 'openUrl'; url: string }
   | { type: 'copy'; text: string }
   | { type: 'pins'; pins: number[] }
-  | { type: 'webviewError'; message: string };
+  | { type: 'webviewError'; message: string }
+  | { type: 'log'; message: string };
 
 /** One webview panel per repository. */
 export class IssueGraphPanel {
@@ -24,12 +25,14 @@ export class IssueGraphPanel {
   private static active: IssueGraphPanel | undefined;
   /** Coding-agent sessions to show and follow; set on activation. */
   static sessions: SessionWatcher | undefined;
+  static log: vscode.LogOutputChannel | undefined;
 
   private readonly disposables: vscode.Disposable[] = [];
   private loading: AbortController | undefined;
   private data: GraphData | undefined;
   private pollTimer: ReturnType<typeof setInterval> | undefined;
   private lastSync = 0;
+  private lastSessionSummary = '';
 
   static show(context: vscode.ExtensionContext, target: RepoTarget) {
     const key = keyOf(target);
@@ -129,7 +132,11 @@ export class IssueGraphPanel {
         if (/^https:\/\//.test(m.url)) vscode.env.openExternal(vscode.Uri.parse(m.url));
         break;
       case 'webviewError':
+        IssueGraphPanel.log?.error(`[${keyOf(this.target)}] view error: ${m.message}`);
         vscode.window.showErrorMessage(`Issue graph view error: ${m.message}`);
+        break;
+      case 'log':
+        IssueGraphPanel.log?.info(`[${keyOf(this.target)}] ${m.message}`);
         break;
       case 'pins':
         await this.context.globalState.update(this.pinsKey(), m.pins);
@@ -230,7 +237,16 @@ export class IssueGraphPanel {
   /** Tells the webview which sessions work on this repo, what each names, and which one is active. */
   private postSessions() {
     const sessions = IssueGraphPanel.sessions?.sessions ?? [];
-    this.post({ type: 'sessions', sessions: sessionViews(sessions, keyOf(this.target), this.data) });
+    const views = sessionViews(sessions, keyOf(this.target), this.data);
+    const active = views.find(v => v.active);
+    const summary = !this.data
+      ? 'graph not loaded yet'
+      : active
+        ? `active session "${active.label}" → ${active.focus ? `#${active.focus}` : 'nothing it names is loaded in this graph'}`
+        : 'the active session is on another repository, or none has been prompted';
+    if (summary !== this.lastSessionSummary) IssueGraphPanel.log?.info(`[${keyOf(this.target)}] ${views.length} session(s) here; ${summary}`);
+    this.lastSessionSummary = summary;
+    this.post({ type: 'sessions', sessions: views });
   }
 
   private post(msg: unknown) {

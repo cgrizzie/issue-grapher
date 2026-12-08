@@ -2,7 +2,7 @@
   "name": "github-issue-graph",
   "displayName": "GitHub Issue Graph",
   "description": "Visualise GitHub issues and pull requests as an interactive graph: sub-issues, blocked-by dependencies, closing PRs and cross-references.",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "publisher": "local",
   "license": "MIT",
   "repository": {
@@ -45,6 +45,11 @@
         "title": "Refresh",
         "category": "GitHub Issue Graph",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "issueGraph.showLog",
+        "title": "Show Log",
+        "category": "GitHub Issue Graph"
       },
       {
         "command": "issueGraph.reloadAll",

@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { loadSessions, SessionFile } from './sessions';
+import { activeSession, loadSessions, SessionFile } from './sessions';
 
 /**
  * Watches the sessions folder (see `SessionFile`) and fires whenever the set of live sessions may have
@@ -17,7 +17,7 @@ export class SessionWatcher implements vscode.Disposable {
   private readonly configListener: vscode.Disposable;
   sessions: SessionFile[] = [];
 
-  constructor() {
+  constructor(private readonly log: vscode.LogOutputChannel) {
     this.configListener = vscode.workspace.onDidChangeConfiguration(e => {
       if (e.affectsConfiguration('issueGraph.sessions')) this.start();
     });
@@ -35,19 +35,31 @@ export class SessionWatcher implements vscode.Disposable {
     this.stop();
     const { enabled, dir } = this.config();
     if (!enabled) {
+      this.log.info('Sessions: off (issueGraph.sessions.enabled)');
       this.publish([]);
       return;
     }
-    try {
-      fs.mkdirSync(dir, { recursive: true });
-      this.watcher = fs.watch(dir, () => this.schedule());
-      this.watcher.on('error', () => this.stop());
-    } catch {
-      // Can't watch (permissions, odd filesystem): the periodic re-read below still picks changes up.
-    }
+    this.log.info(`Sessions: reading ${dir}`);
+    this.watch(dir);
     // Also re-read now and then, to expire sessions that went quiet and to cover a failed watch.
     this.timer = setInterval(() => this.schedule(), 30_000);
     this.schedule();
+  }
+
+  /** Watch the folder for changes. On failure the periodic re-read still picks them up, and the next one retries. */
+  private watch(dir: string) {
+    if (this.watcher) return;
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      this.watcher = fs.watch(dir, () => this.schedule());
+      this.watcher.on('error', e => {
+        this.log.warn(`Sessions: watching ${dir} failed (${e.message}); re-reading every 30 seconds until it can watch again`);
+        this.watcher?.close();
+        this.watcher = undefined;
+      });
+    } catch (e) {
+      this.log.warn(`Sessions: can't watch ${dir} (${(e as Error).message}); re-reading every 30 seconds instead`);
+    }
   }
 
   private schedule() {
@@ -57,13 +69,20 @@ export class SessionWatcher implements vscode.Disposable {
   }
 
   private async reload() {
-    const { dir, maxAgeMs } = this.config();
+    const { enabled, dir, maxAgeMs } = this.config();
+    if (!enabled) return;
+    this.watch(dir);
     this.publish(await loadSessions(dir, Date.now(), maxAgeMs));
   }
 
   private publish(next: SessionFile[]) {
     if (JSON.stringify(next) === JSON.stringify(this.sessions)) return;
     this.sessions = next;
+    const active = activeSession(next);
+    this.log.info(
+      `Sessions: ${next.length} live; active: ${active ? describe(active) : 'none (no session has been prompted)'}`,
+    );
+    for (const s of next) if (s !== active) this.log.debug(`  ${describe(s)}`);
     this.emitter.fire(next);
   }
 
@@ -80,4 +99,13 @@ export class SessionWatcher implements vscode.Disposable {
     this.configListener.dispose();
     this.emitter.dispose();
   }
+}
+
+function describe(s: SessionFile): string {
+  const parts = [`"${s.label ?? s.sessionId.slice(0, 8)}" on ${s.repo}`];
+  if (s.epic) parts.push(`epic #${s.epic}`);
+  if (s.issues?.length) parts.push(`issues ${s.issues.map(n => '#' + n).join(' ')}`);
+  if (s.loose?.length) parts.push(`loose ${s.loose.join(' ')}`);
+  if (s.lastPromptAt) parts.push(`prompted ${s.lastPromptAt}`);
+  return parts.join(', ');
 }

@@ -4,9 +4,13 @@ import { IssueGraphPanel, RepoTarget } from './panel';
 import { SessionWatcher } from './sessionWatcher';
 
 export function activate(context: vscode.ExtensionContext) {
-  IssueGraphPanel.sessions = new SessionWatcher();
+  const log = vscode.window.createOutputChannel('Issue Graph', { log: true });
+  IssueGraphPanel.log = log;
+  IssueGraphPanel.sessions = new SessionWatcher(log);
   context.subscriptions.push(
+    log,
     IssueGraphPanel.sessions,
+    vscode.commands.registerCommand('issueGraph.showLog', () => log.show()),
     vscode.commands.registerCommand('issueGraph.open', async () => {
       const target = (await detectWorkspaceRepo()) ?? (await promptForRepo());
       if (target) IssueGraphPanel.show(context, target);

@@ -1070,16 +1070,40 @@
   }
   const followedLabel = () => followed()?.label || '';
 
+  /** A follow is waiting for the graph to be visible: a hidden or zero-size panel can't lay out the focus. */
+  let pendingFollow = false;
+  const panelShown = () => !document.hidden && $('cy').clientWidth > 0 && $('cy').clientHeight > 0;
+
+  /** Tell the extension's log why the graph did or didn't follow, once per change of reason. */
+  let lastNote = '';
+  function note(message) {
+    if (message === lastNote) return;
+    lastNote = message;
+    vscode.postMessage({ type: 'log', message });
+  }
+
   /** Focus the active session's epic, but only when that's changed since last time, so browsing isn't undone. */
   function follow() {
-    const s = followed();
-    if (!s) return;
+    if (!data) return;
+    if (!filters.follow) return note('not following: Follow session is off');
+    const s = sessions.find(x => x.active);
+    if (!s) return note('not following: the active session is on another repository, or none has been prompted');
+    if (!s.focus || !byId.has(s.focus)) return note(`not following "${s.label}": nothing it names is loaded in this graph`);
     const key = `${s.id}:${s.focus}`;
     if (key === lastFollowed) return;
+    if (!panelShown()) {
+      pendingFollow = true;
+      return note(`will follow "${s.label}" to #${byId.get(s.focus).number} once the graph is visible`);
+    }
+    pendingFollow = false;
     lastFollowed = key;
     if (searchTerm) clearSearch();
+    cy.resize(); // the panel may have changed size while hidden
     if (selectedId !== s.focus) selectNode(s.focus);
+    note(`following "${s.label}": focused #${byId.get(s.focus).number}`);
   }
+  window.addEventListener('resize', () => pendingFollow && follow());
+  document.addEventListener('visibilitychange', () => pendingFollow && follow());
 
   // ------------------------------------------------------------------ toolbar
   $('showClosed').checked = filters.showClosed;

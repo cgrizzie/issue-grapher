@@ -11,6 +11,7 @@ The session's issues, strongest evidence first:
 3. Numbers in that branch's name, such as `fix/7012-retry` or `chore/6242-doe`.
 4. That PR itself.
 5. `#N` and issue or PR URLs for the same repository in your prompts. The first 10 are kept.
+6. Bare 4–6 digit numbers in prompts, such as "merge 9554", unless they're part of a path, version, time or date. They go in `loose`, which the extension uses only when nothing above gives an item, and only for open items, because a bare number may be a port or a count.
 
 The worktree is the one the session works in. That's its `cwd` when that is a linked worktree, otherwise the linked worktree it last edited a file in, `cd`'d into or ran `git -C` against. The main checkout never counts, because every session working there shares its branch. The hook asks GitHub about the PR when the worktree changes, after `gh pr create`, and on a prompt at most every 15 minutes.
 
