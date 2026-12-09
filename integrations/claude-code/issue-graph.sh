@@ -16,8 +16,8 @@
 #   issue-graph.sh derive <session-id> <worktree>  (background re-read, spawned by this script)
 #
 # Where the issues come from, strongest first: the epic set with /epic; the issues the branch's PR closes;
-# numbers in the branch name; the PR itself; #N or issue URLs in prompts. The extension climbs the
-# sub-issue tree from these to the epic. Bare numbers in prompts ("merge 9554") go in `loose`, which the
+# numbers in the branch name; the PR itself; #N or issue URLs in prompts. The extension goes from these to
+# their nearest epic.
 # extension uses only when nothing stronger is known.
 set -uo pipefail
 
@@ -67,7 +67,8 @@ apply() {
       def uniq: reduce .[] as \$n ([]; if any(.[]; . == \$n) then . else . + [\$n] end);
       $filter
       | .v = 1 | .sessionId = \$sid | .updatedAt = \$now
-      | .issues = (((.derived // []) + (.mentioned // [])) | uniq | .[:20])" \
+      | .issues = (((.derived // []) + (.mentioned // [])) | uniq | .[:20])
+      | if .loose then .loose -= .issues else . end" \
       <<<"$cur" >"$file.tmp.$$" && mv "$file.tmp.$$" "$file"
   ) 9>"$DIR/.$sid.lock"
 }

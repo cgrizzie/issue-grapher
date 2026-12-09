@@ -10,7 +10,7 @@ See how your GitHub issues and pull requests connect, without leaving the editor
 npm install
 npm run compile          # copies cytoscape into media/ and compiles TypeScript
 npx vsce package --no-dependencies
-code --install-extension github-issue-graph-0.4.2.vsix
+code --install-extension github-issue-graph-0.4.3.vsix
 ```
 
 `npm test` runs the data-layer tests (`src/test/`) against a fake GitHub endpoint.
@@ -70,7 +70,7 @@ If you run coding agents such as Claude Code on the repository, the graph can sh
 - With **Follow session** on (the default), the graph focuses the epic of the session you last sent a prompt to or switched to, whenever that changes. Switching to a session's editor tab counts when the tab's label matches the session's `title`; Claude Code's tabs are recognised. Prompting the same session again doesn't move the graph, so browsing isn't undone. Turn it off to keep the graph still. The footer shows which session the graph is following. If the graph is hidden when the session changes, it follows as soon as it's visible again.
 - **GitHub Issue Graph: Show Log** shows each change to the sessions and each follow decision, including why the graph didn't move.
 
-The epic is the session's explicit epic if it set one. Otherwise it's the top of the sub-issue tree that most of the session's issues sit under; a PR counts as the issue it closes.
+The epic is the session's explicit epic if it set one. Otherwise it's the nearest epic that most of the session's issues belong to: an issue with sub-issues of its own is its own epic, and any other issue's epic is its parent. A PR counts as the issue it closes. The graph doesn't climb further, so a session stays on its own epic rather than an umbrella over many; the focused view shows the umbrella beside it.
 
 ### Session files
 

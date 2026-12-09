@@ -110,32 +110,35 @@ export function activeSession(sessions: SessionFile[], tab?: TabFocus): SessionF
   return best;
 }
 
-/** The top of the sub-issue tree `id` sits in (itself when it has no parent). PRs climb through an issue they close. */
-export function rootOf(id: string, graph: GraphData): string {
+/**
+ * The nearest epic of `id`: the item itself when it has sub-issues, else its parent, else itself. A PR
+ * stands for the issue it closes. Climbing no further keeps a session on its own epic rather than an
+ * umbrella over many epics, which the focused view still shows beside it.
+ */
+export function epicOf(id: string, graph: GraphData): string {
   const parentOf = new Map<string, string>();
+  const hasChildren = new Set<string>();
   const closes = new Map<string, string>();
   for (const e of graph.edges) {
-    if (e.type === 'subissue') parentOf.set(e.target, e.source);
-    else if (e.type === 'closes' && !closes.has(e.source)) closes.set(e.source, e.target);
+    if (e.type === 'subissue') {
+      parentOf.set(e.target, e.source);
+      hasChildren.add(e.source);
+    } else if (e.type === 'closes' && !closes.has(e.source)) closes.set(e.source, e.target);
   }
-  let cur = closes.get(id) ?? id;
-  const seen = new Set<string>();
-  while (parentOf.has(cur) && !seen.has(cur)) {
-    seen.add(cur);
-    cur = parentOf.get(cur)!;
-  }
-  return cur;
+  const item = closes.get(id) ?? id;
+  if (hasChildren.has(item)) return item;
+  return parentOf.get(item) ?? item;
 }
 
 /**
- * Where to focus for a session: its explicit epic when that's loaded; otherwise the root that most of
- * its issues sit under, ties going to the root of the earlier (stronger) issue.
+ * Where to focus for a session: its explicit epic when that's loaded; otherwise the nearest epic that
+ * most of its issues belong to, ties going to the epic of the earlier (stronger) issue.
  */
 export function resolveFocus(s: SessionFile, graph: GraphData): string | null {
   const ids = new Set(graph.nodes.map(n => n.id));
   if (s.epic && ids.has(String(s.epic))) return String(s.epic);
   const strong = (s.issues ?? []).filter(n => ids.has(String(n)));
-  return majorityRoot(strong.length ? strong : looseItems(s, graph).map(Number), graph);
+  return majorityEpic(strong.length ? strong : looseItems(s, graph).map(Number), graph);
 }
 
 /** The session's loose numbers that are open items in the graph. */
@@ -144,13 +147,13 @@ function looseItems(s: SessionFile, graph: GraphData): string[] {
   return (s.loose ?? []).map(String).filter(id => open.has(id));
 }
 
-/** The root most of `numbers` sit under; a tie goes to the root of the earlier number. */
-function majorityRoot(numbers: number[], graph: GraphData): string | null {
+/** The epic most of `numbers` belong to; a tie goes to the epic of the earlier number. */
+function majorityEpic(numbers: number[], graph: GraphData): string | null {
   const ids = new Set(graph.nodes.map(n => n.id));
   const votes = new Map<string, { n: number; first: number }>();
   numbers.forEach((num, i) => {
     if (!ids.has(String(num))) return;
-    const r = rootOf(String(num), graph);
+    const r = epicOf(String(num), graph);
     const v = votes.get(r) ?? { n: 0, first: i };
     v.n++;
     votes.set(r, v);

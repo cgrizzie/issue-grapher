@@ -43,16 +43,19 @@ test('an explicit epic wins over the issues', () => {
   assert.equal(resolveFocus(session({ epic: 10, issues: [2, 4] }), g), '10');
 });
 
-test('without an epic, the focus is the root of the issues, through any depth of sub-issues', () => {
-  assert.equal(resolveFocus(session({ issues: [4] }), g), '1');
+test('without an epic, the focus is the nearest epic: the issue itself if it has sub-issues, else its parent', () => {
+  assert.equal(resolveFocus(session({ issues: [4] }), g), '3'); // 4's parent; not the umbrella 1 above it
+  assert.equal(resolveFocus(session({ issues: [3] }), g), '3'); // 3 has a sub-issue of its own
+  assert.equal(resolveFocus(session({ issues: [2] }), g), '1');
+  assert.equal(resolveFocus(session({ issues: [10] }), g), '10');
 });
 
 test('a PR leads to the epic of the issue it closes', () => {
-  assert.equal(resolveFocus(session({ issues: [20] }), g), '1');
+  assert.equal(resolveFocus(session({ issues: [20] }), g), '3');
 });
 
-test('the root most of the issues sit under wins; a tie goes to the earlier issue', () => {
-  assert.equal(resolveFocus(session({ issues: [11, 2, 4] }), g), '1');
+test('the epic most of the issues belong to wins; a tie goes to the earlier issue', () => {
+  assert.equal(resolveFocus(session({ issues: [11, 4, 20] }), g), '3');
   assert.equal(resolveFocus(session({ issues: [11, 2] }), g), '10');
 });
 
@@ -73,7 +76,7 @@ test('views keep only this repo, list loaded items, and mark the active session 
   const here = session({ sessionId: 'here', repo: 'O/R', issues: [4, 999], lastPromptAt: '2026-12-07T10:00:00Z' });
   const elsewhere = session({ sessionId: 'elsewhere', repo: 'x/y', issues: [4], lastPromptAt: '2026-12-07T11:00:00Z' });
   const views = sessionViews([here, elsewhere], 'o/r', g);
-  assert.deepEqual(views.map(v => [v.id, v.active, v.focus, v.items]), [['here', false, '1', ['1', '4']]]);
+  assert.deepEqual(views.map(v => [v.id, v.active, v.focus, v.items]), [['here', false, '3', ['3', '4']]]);
 });
 
 test('parseSession rejects files without a session id or repo and drops bad issue numbers', () => {
@@ -105,7 +108,7 @@ test('loose numbers count only when nothing stronger is known, and only open ite
   const withClosed = graph([1, 2, 3, 4, 10, 11, 20], [[1, 2, 'subissue'], [1, 3, 'subissue'], [3, 4, 'subissue'], [10, 11, 'subissue'], [20, 4, 'closes']], [20]);
   (withClosed.nodes.find(n => n.id === '11') as { state: string }).state = 'completed';
   // Only loose evidence: the open one leads to its epic; the closed one is ignored.
-  assert.equal(resolveFocus(session({ loose: [11, 4] }), withClosed), '1');
+  assert.equal(resolveFocus(session({ loose: [11, 4] }), withClosed), '3');
   assert.equal(resolveFocus(session({ loose: [11] }), withClosed), null);
   // Stronger evidence wins outright.
   assert.equal(resolveFocus(session({ issues: [11], loose: [4, 2] }), withClosed), '10');

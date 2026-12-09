@@ -18,6 +18,7 @@ export class SessionWatcher implements vscode.Disposable {
   /** Tab labels already reported as matching no session, so each is logged once. */
   private readonly unmatchedTabs = new Set<string>();
   sessions: SessionFile[] = [];
+  private lastLogKey = '';
   /** The session whose tab the person switched to last. */
   tab: TabFocus | undefined;
 
@@ -52,6 +53,7 @@ export class SessionWatcher implements vscode.Disposable {
     this.tab = { sessionId: s.sessionId, at: Date.now() };
     if (before?.sessionId === s.sessionId) return;
     this.log.info(`Tabs: switched to "${tab.label}"; active: ${describe(s)}`);
+    this.lastLogKey = '';
     this.emitter.fire(this.sessions);
   }
 
@@ -110,10 +112,14 @@ export class SessionWatcher implements vscode.Disposable {
     if (JSON.stringify(next) === JSON.stringify(this.sessions)) return;
     this.sessions = next;
     const active = activeSession(next, this.tab);
-    this.log.info(
-      `Sessions: ${next.length} live; active: ${active ? describe(active) : 'none (no session has been prompted)'}`,
-    );
-    for (const s of next) if (s !== active) this.log.debug(`  ${describe(s)}`);
+    const line = `Sessions: ${next.length} live; active: ${active ? describe(active) : 'none (no session has been prompted)'}`;
+    // Every tool call in any session touches its file, so only a change to which session is active, or to
+    // what it names, is worth an info line; the rest is debug.
+    const key = JSON.stringify([next.length, active && [active.sessionId, active.epic, active.issues, active.loose]]);
+    if (key !== this.lastLogKey) this.log.info(line);
+    else this.log.debug(line);
+    this.lastLogKey = key;
+    for (const s of next) if (s !== active) this.log.trace(`  ${describe(s)}`);
     this.emitter.fire(next);
   }
 
