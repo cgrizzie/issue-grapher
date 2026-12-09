@@ -10,7 +10,7 @@ See how your GitHub issues and pull requests connect, without leaving the editor
 npm install
 npm run compile          # copies cytoscape into media/ and compiles TypeScript
 npx vsce package --no-dependencies
-code --install-extension github-issue-graph-0.4.3.vsix
+code --install-extension github-issue-graph-0.4.4.vsix
 ```
 
 `npm test` runs the data-layer tests (`src/test/`) against a fake GitHub endpoint.
@@ -37,8 +37,9 @@ Node colour shows state: green = open, purple = closed as done or merged, grey =
    - To pick any repo, run **Open Issue Graph for Repository…**.
 2. The first time, VS Code asks you to sign in to GitHub using its built-in GitHub account. No personal access token is needed.
 3. Explore the graph:
-   - **Click** a node to focus on it: the graph narrows to that item and its direct links, centred on it. Items pointing at it (parent, blocked by, closed by, mentioned by) are on the left; items it points at (sub-issues, blocks, closes, mentions) are on the right. Click any neighbour, or a link in the details panel, to walk the graph. Use the **1 / 2 / 3 hops** selector to widen the view, and **Esc** (or *Show full graph*) to return to exactly where you were.
+   - **Click** a node to focus on it: the graph narrows to that item and its direct links. Items pointing at it (parent, blocked by, closed by, mentioned by) come before it; items it points at (sub-issues, blocks, closes, mentions) come after it. In a wide panel that's left to right, in a tall one top to bottom, whichever lets the items be drawn bigger, and long levels fold so each item's own links stay together. The view fits what's shown and refits when the panel is resized. Click any neighbour, or a link in the details panel, to walk the graph. Use the **1 / 2 / 3 hops** selector to widen the view, and **Esc** (or *Show full graph*) to return to exactly where you were.
    - Turn off **Focus selection** to keep the whole graph visible instead. Clicking then centres the node and dims everything outside its direct links.
+   - The **details** pane sits on the right of a wide panel and along the bottom of a tall one, where the item's links flow into columns. The **⤓ / ⇥** button in its corner moves it, and that choice is remembered.
    - **Pin** the handful of issues or PRs you're actively working on: select one and click **📌 Pin** in the details panel, or press **P**. Pinned items get a gold halo and a 📌, always show whatever the filters say, and are saved per repository. While anything is pinned, the graph opens in the **📌 Pinned** view, showing just the pinned items and what they link to directly. Click **All** (next to it, at the left of the toolbar) for the whole graph, and **📌 Pinned** to come back.
    - **Back** (the toolbar button, **Alt+←**, or the mouse back button) returns to the view before your last click: the previously selected item, or the full graph at the zoom and position you left it.
    - **Double-click** a node to open it on GitHub.

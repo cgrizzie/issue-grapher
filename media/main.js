@@ -18,6 +18,7 @@
       isolate: true,
       quiet: false, // hide titles until hovered
       follow: true, // focus the active coding-agent session's epic when it changes
+      dock: 'auto', // where the details pane sits: 'auto' (by the panel's shape), 'right' or 'bottom'
       depth: 1,
       edges: { subissue: true, blocks: true, closes: true, mentions: false },
     },
@@ -153,6 +154,7 @@
       { selector: '.off', style: { display: 'none' } },
       { selector: 'node.root', style: { 'border-width': 4, 'border-color': theme.focus, 'font-weight': 'bold' } },
       { selector: '.faded', style: { opacity: 0.12 } },
+      { selector: 'edge.bent', style: { 'curve-style': 'unbundled-bezier', 'control-point-distances': 'data(bend)', 'control-point-weights': 0.5 } },
       { selector: 'node.context', style: { opacity: 0.45 } },
     ],
   });
@@ -612,14 +614,105 @@
   }
 
   // ------------------------------------------------------------------ selection + focus mode
-  const COL_W = 340;
-  const ROW_H = 58;
+  /**
+   * Focused-view spacing. Levels (hops from the selected item) run left to right in a wide panel and
+   * top to bottom in a tall one; `gap` is between levels, `sub` between the rows a long level wraps
+   * into, and `step` between neighbouring items within a level.
+   */
+  const FOCUS_SPACING = {
+    across: { gap: 340, sub: 250, step: 58 },
+    down: { gap: 130, sub: 72, step: 190 },
+  };
+  /** Room around each item for its title, which sits under it and is cut at 160px. */
+  const ITEM_BOX = { left: 85, right: 85, top: 24, bottom: 36 };
+  const FIT_PAD = 24;
   const IN_ORDER = { subissue: 0, blocks: 1, closes: 2, mentions: 3 };
 
   /**
-   * Show only `id` and everything within `filters.depth` hops of it, laid out as columns:
-   * things pointing at it (parent, blocked by, closed by, mentioned by) on the left,
-   * things it points at (sub-issues, blocks, closes, mentions) on the right.
+   * Positions for the focused view with levels laid out `down` or across, each level wrapping after
+   * `wrap` items. Items are ordered within a level by where their parent sits, then by how they're
+   * linked, then by number.
+   */
+  function focusPositions(id, col, parentOf, relOf, down, wrap) {
+    const sp = down ? FOCUS_SPACING.down : FOCUS_SPACING.across;
+    const at = new Map([[id, { a: 0, b: 0 }]]); // a: along the levels, b: across them
+    const levels = new Map();
+    for (const [nid, c] of col) if (c !== 0) (levels.get(c) || levels.set(c, []).get(c)).push(nid);
+    const keys = [...levels.keys()].sort((x, y) => Math.abs(x) - Math.abs(y));
+    const edge = { '-1': 0, '1': 0 }; // how far out each side currently extends
+    /** How far down its run each item sits, for bending the edge to it (see enterFocus). */
+    const bend = new Map();
+    for (const c of keys) {
+      const ids = levels.get(c).sort(
+        (x, y) =>
+          at.get(parentOf.get(x)).b - at.get(parentOf.get(y)).b ||
+          IN_ORDER[relOf.get(x)] - IN_ORDER[relOf.get(y)] ||
+          byId.get(x).number - byId.get(y).number,
+      );
+      const side = Math.sign(c);
+      // A level longer than `wrap` folds into several rows. Consecutive items (siblings, since they're
+      // ordered by parent) fill a short run along the level before moving across, so each parent's
+      // items stay together instead of spreading over every row.
+      const rows = Math.ceil(ids.length / wrap);
+      const across = Math.ceil(ids.length / rows);
+      const start = edge[side] + sp.gap;
+      ids.forEach((nid, i) => {
+        const k = Math.floor(i / rows);
+        const r = i % rows;
+        at.set(nid, { a: side * (start + r * sp.sub), b: (k - (across - 1) / 2) * sp.step });
+        if (r > 0) bend.set(nid, r);
+      });
+      edge[side] = start + (rows - 1) * sp.sub;
+    }
+    const pos = new Map();
+    for (const [nid, p] of at) pos.set(nid, down ? { x: p.b, y: p.a } : { x: p.a, y: p.b });
+    return { pos, bend };
+  }
+
+  /** The zoom and pan that fit `pos` (titles included) in the graph area below the focus bar. */
+  function fitView(pos) {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const p of pos.values()) {
+      x0 = Math.min(x0, p.x - ITEM_BOX.left);
+      x1 = Math.max(x1, p.x + ITEM_BOX.right);
+      y0 = Math.min(y0, p.y - ITEM_BOX.top);
+      y1 = Math.max(y1, p.y + ITEM_BOX.bottom);
+    }
+    const top = focusBar.offsetHeight ? focusBar.offsetHeight + 16 : 48; // the focus bar floats over the top
+    const w = Math.max(1, cy.width() - 2 * FIT_PAD);
+    const h = Math.max(1, cy.height() - top - FIT_PAD);
+    // Capped, so an item with one or two links isn't blown up.
+    const zoom = Math.max(0.15, Math.min(1.3, w / (x1 - x0), h / (y1 - y0)));
+    const pan = { x: FIT_PAD + w / 2 - ((x0 + x1) / 2) * zoom, y: top + h / 2 - ((y0 + y1) / 2) * zoom };
+    return { zoom, pan };
+  }
+
+  /**
+   * Try levels across and down, wrapping long levels at different lengths, and keep whichever lets the
+   * items be drawn biggest. Ties go to the direction that matches the panel's shape, then to fewer wraps.
+   */
+  function bestFocusLayout(id, col, parentOf, relOf) {
+    const counts = new Map();
+    for (const c of col.values()) counts.set(c, (counts.get(c) || 0) + 1);
+    const most = Math.max(1, ...[...counts].filter(([c]) => c !== 0).map(([, n]) => n));
+    const tall = cy.height() > cy.width();
+    let best = null;
+    for (const down of tall ? [true, false] : [false, true]) {
+      for (let wrap = most; wrap >= 1; wrap--) {
+        // Wrapping only helps until each level is a single row/column again.
+        if (wrap < most && Math.ceil(most / wrap) === Math.ceil(most / (wrap + 1))) continue;
+        const { pos, bend } = focusPositions(id, col, parentOf, relOf, down, wrap);
+        const view = fitView(pos);
+        if (!best || view.zoom > best.zoom + 0.01) best = { pos, bend, ...view };
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Show only `id` and everything within `filters.depth` hops of it, laid out in levels (see bestFocusLayout):
+   * things pointing at it (parent, blocked by, closed by, mentioned by) before it (left, or above),
+   * things it points at (sub-issues, blocks, closes, mentions) after it (right, or below).
    * `startPos`: where to animate items from (an update re-entering focus passes the focused positions).
    * `keepView`: leave pan and zoom as they are instead of centring on the item.
    */
@@ -667,59 +760,30 @@
       frontier = next;
     }
 
-    // Rows: order each column by its parent's row, then relation type, then number.
-    const pos = new Map([[id, { x: 0, y: 0 }]]);
-    const columns = new Map();
-    for (const [nid, c] of col) if (c !== 0) (columns.get(c) || columns.set(c, []).get(c)).push(nid);
-    const keys = [...columns.keys()].sort((a, b) => Math.abs(a) - Math.abs(b));
-    // Long columns wrap into side-by-side sub-columns so a big epic stays readable.
-    const MAX_ROWS = 14;
-    const SUB_W = 250;
-    const edgeX = { '-1': 0, '1': 0 }; // how far out each side currently extends
-    for (const c of keys) {
-      const ids = columns.get(c).sort(
-        (a, b) =>
-          pos.get(parentOf.get(a)).y - pos.get(parentOf.get(b)).y ||
-          IN_ORDER[relOf.get(a)] - IN_ORDER[relOf.get(b)] ||
-          byId.get(a).number - byId.get(b).number,
-      );
-      const side = Math.sign(c);
-      const subCols = Math.ceil(ids.length / MAX_ROWS);
-      const rows = Math.ceil(ids.length / subCols);
-      const start = edgeX[side] + COL_W;
-      ids.forEach((nid, i) => {
-        const sc = Math.floor(i / rows);
-        const r = i % rows;
-        const inCol = Math.min(rows, ids.length - sc * rows);
-        pos.set(nid, { x: side * (start + sc * SUB_W), y: (r - (inCol - 1) / 2) * ROW_H });
-      });
-      edgeX[side] = start + (subCols - 1) * SUB_W;
-    }
+    const { pos, bend, zoom, pan } = bestFocusLayout(id, col, parentOf, relOf);
 
     const keepNodes = cy.nodes().filter(n => col.has(n.id()));
     const keepEdges = keepNodes.edgesWith(keepNodes).filter(e => filters.edges[e.data('type')]);
     cy.batch(() => {
-      cy.elements().addClass('off').removeClass('root context faded match');
+      cy.elements().addClass('off').removeClass('root context faded match bent');
       keepNodes.union(keepEdges).removeClass('off hidden');
       root.addClass('root');
+      // Items further down a wrapped run sit in line with the ones above them, so a straight edge from
+      // their parent would run through those and read as a chain. Bow it out, more for each step down.
+      keepEdges.forEach(e => {
+        const child = parentOf.get(e.target().id()) === e.source().id() ? e.target().id() : parentOf.get(e.source().id()) === e.target().id() ? e.source().id() : null;
+        const r = child && bend.get(child);
+        if (r) e.addClass('bent').data('bend', 30 * r);
+      });
     });
 
-    // Centre the selected item and zoom so its whole neighbourhood fits around it
-    // (capped, so a node with one or two links isn't blown up).
-    let dx = 0;
-    let dy = 0;
-    for (const p of pos.values()) {
-      dx = Math.max(dx, Math.abs(p.x));
-      dy = Math.max(dy, Math.abs(p.y));
-    }
-    const zoom = Math.max(0.15, Math.min(1.3, (cy.width() / 2 - 30) / (dx + 110), (cy.height() / 2 - 30) / (dy + 45)));
     currentLayout = keepNodes.layout({
       name: 'preset',
       positions: n => pos.get(n.id()),
       animate: true,
       animationDuration: 350,
       fit: false,
-      ...(keepView ? {} : { zoom, pan: { x: cy.width() / 2, y: cy.height() / 2 } }),
+      ...(keepView ? {} : { zoom, pan }),
     });
     currentLayout.run();
 
@@ -738,7 +802,7 @@
     focus = null;
     focusBar.classList.add('hidden');
     cy.batch(() => {
-      cy.elements().removeClass('off root');
+      cy.elements().removeClass('off root bent');
       cy.nodes().forEach(n => {
         const p = f.savedPos.get(n.id());
         if (p) n.position(p);
@@ -852,6 +916,29 @@
     counts.title = syncNote.title;
   }
 
+  // ------------------------------------------------------------------ panes
+  const main = /** @type {HTMLElement} */ (document.querySelector('main'));
+  /** Dock the details pane at the bottom of a tall panel and on the right of a wide one, unless the person chose. */
+  function applyDock() {
+    const bottom = filters.dock === 'bottom' || (filters.dock === 'auto' && main.clientHeight > main.clientWidth);
+    if (bottom === main.classList.contains('stacked')) return false;
+    main.classList.toggle('stacked', bottom);
+    return true;
+  }
+  /** After the panes change size: let the graph take its new size, and refit a focused view to it. */
+  function relayoutPanes() {
+    applyDock();
+    if (selectedId) showDetails(selectedId); // redraws the dock button for the new side
+    cy.resize();
+    if (focus && selectedId) enterFocus(selectedId);
+  }
+  let resizeTimer;
+  new ResizeObserver(() => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(relayoutPanes, 120);
+  }).observe(main);
+  applyDock();
+
   // ------------------------------------------------------------------ details panel
   const details = document.getElementById('details');
   const focusBar = document.getElementById('focusBar');
@@ -894,15 +981,18 @@
             }"></i>${o.kind === 'pr' ? '<span class="pr-tag">PR</span>' : ''}#${o.number}</a> ${esc(o.title)}</li>`,
           )
           .join('');
-        return `<h4>${k} <span class="muted">${groups[k].length}</span></h4><ul class="rel">${items}</ul>`;
+        return `<section><h4>${k} <span class="muted">${groups[k].length}</span></h4><ul class="rel">${items}</ul></section>`;
       })
       .join('');
     const labels = n.labels
       .map(l => `<span class="chip" style="--chip:${esc(l.color)}">${esc(l.name)}</span>`)
       .join('');
 
+    const bottom = main.classList.contains('stacked');
     details.innerHTML = `
       <button class="close" title="Close" data-action="close">×</button>
+      <button class="dock" title="Move these details to the ${bottom ? 'right' : 'bottom'}" data-action="dock">${bottom ? '⇥' : '⤓'}</button>
+      <div class="head">
       <div class="kind">${n.kind === 'pr' ? 'Pull request' : 'Issue'} #${n.number}</div>
       <h3>${esc(n.title)}</h3>
       <div class="meta">
@@ -922,7 +1012,8 @@
         <button class="secondary" data-action="copy">Copy link</button>
         <button class="secondary" data-action="pin" title="Pin or unpin (P)">${pins.has(n.id) ? 'Unpin' : '📌 Pin'}</button>
       </div>
-      ${rel || '<p class="muted">No linked issues or pull requests.</p>'}
+      </div>
+      <div class="rels">${rel || '<p class="muted">No linked issues or pull requests.</p>'}</div>
     `;
     details.classList.remove('hidden');
     cy.resize();
@@ -943,6 +1034,11 @@
     if (action === 'close') clearSelection(); else if (action === 'open') vscode.postMessage({ type: 'openUrl', url: n.url });
     else if (action === 'copy') vscode.postMessage({ type: 'copy', text: n.url });
     else if (action === 'pin') togglePin(n.id);
+    else if (action === 'dock') {
+      filters.dock = main.classList.contains('stacked') ? 'right' : 'bottom';
+      persist();
+      relayoutPanes();
+    }
     else if (t.hasAttribute('data-goto')) selectNode(t.getAttribute('data-goto'));
   });
 

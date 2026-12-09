@@ -2,7 +2,7 @@
   "name": "github-issue-graph",
   "displayName": "GitHub Issue Graph",
   "description": "Visualise GitHub issues and pull requests as an interactive graph: sub-issues, blocked-by dependencies, closing PRs and cross-references.",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "publisher": "local",
   "license": "MIT",
   "repository": {
