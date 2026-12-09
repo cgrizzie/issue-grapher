@@ -10,7 +10,7 @@ See how your GitHub issues and pull requests connect, without leaving the editor
 npm install
 npm run compile          # copies cytoscape into media/ and compiles TypeScript
 npx vsce package --no-dependencies
-code --install-extension github-issue-graph-0.4.1.vsix
+code --install-extension github-issue-graph-0.4.2.vsix
 ```
 
 `npm test` runs the data-layer tests (`src/test/`) against a fake GitHub endpoint.
@@ -67,7 +67,7 @@ With items pinned, the graph opens on just those items and what they link to:
 If you run coding agents such as Claude Code on the repository, the graph can show what each session is working on and follow the one you're talking to:
 
 - Items a session is working on get a 🤖, and the details panel lists the sessions under **Sessions**.
-- With **Follow session** on (the default), the graph focuses the epic of the session you last sent a prompt to, whenever that changes. Prompting the same session again doesn't move the graph, so browsing isn't undone. Turn it off to keep the graph still. The footer shows which session the graph is following. If the graph is hidden when the session changes, it follows as soon as it's visible again.
+- With **Follow session** on (the default), the graph focuses the epic of the session you last sent a prompt to or switched to, whenever that changes. Switching to a session's editor tab counts when the tab's label matches the session's `title`; Claude Code's tabs are recognised. Prompting the same session again doesn't move the graph, so browsing isn't undone. Turn it off to keep the graph still. The footer shows which session the graph is following. If the graph is hidden when the session changes, it follows as soon as it's visible again.
 - **GitHub Issue Graph: Show Log** shows each change to the sessions and each follow decision, including why the graph didn't move.
 
 The epic is the session's explicit epic if it set one. Otherwise it's the top of the sub-issue tree that most of the session's issues sit under; a PR counts as the issue it closes.
@@ -92,14 +92,16 @@ Sessions announce themselves by writing one JSON file per session into `issueGra
 | Field | |
 |---|---|
 | `sessionId`, `repo` | Required. `repo` is `owner/repo`; only graphs of that repository show the session. |
-| `label` | Shown in the graph, such as the branch name. |
+| `label` | Shown in the graph when there's no `title`, such as the branch name. |
+| `title` | The session's title as its editor tab shows it. Switching to that tab makes the session the active one. |
+| `endedAt` | Set when the session ends; the graph ignores it until it's resumed and this is removed. |
 | `epic` | The epic the session was told it's on. Wins over `issues`. |
 | `issues` | Issues and PRs the session is working on, strongest evidence first. |
 | `loose` | Weaker evidence that may not be items at all, such as bare numbers in prompts. Used only when `epic` and `issues` give nothing, and only open items count. |
 | `lastPromptAt` | When the person last prompted the session. The most recent one, across all repositories, is the session the graph follows. |
 | `updatedAt` | When the file last changed. |
 
-Write the file atomically (write a temporary file, then rename it) and delete it when the session ends.
+Write the file atomically (write a temporary file, then rename it). When the session ends, set `endedAt` (or delete the file); keeping the file lets a resumed session pick up where it was.
 
 ### Claude Code
 

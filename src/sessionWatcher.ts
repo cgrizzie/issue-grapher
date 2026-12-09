@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { activeSession, loadSessions, SessionFile } from './sessions';
+import { activeSession, displayName, loadSessions, SessionFile, sessionForTab, TabFocus } from './sessions';
 
 /**
  * Watches the sessions folder (see `SessionFile`) and fires whenever the set of live sessions may have
@@ -14,14 +14,45 @@ export class SessionWatcher implements vscode.Disposable {
   private watcher: fs.FSWatcher | undefined;
   private timer: ReturnType<typeof setInterval> | undefined;
   private debounce: ReturnType<typeof setTimeout> | undefined;
-  private readonly configListener: vscode.Disposable;
+  private readonly listeners: vscode.Disposable[] = [];
+  /** Tab labels already reported as matching no session, so each is logged once. */
+  private readonly unmatchedTabs = new Set<string>();
   sessions: SessionFile[] = [];
+  /** The session whose tab the person switched to last. */
+  tab: TabFocus | undefined;
 
   constructor(private readonly log: vscode.LogOutputChannel) {
-    this.configListener = vscode.workspace.onDidChangeConfiguration(e => {
-      if (e.affectsConfiguration('issueGraph.sessions')) this.start();
-    });
+    this.listeners.push(
+      vscode.workspace.onDidChangeConfiguration(e => {
+        if (e.affectsConfiguration('issueGraph.sessions')) this.start();
+      }),
+      vscode.window.tabGroups.onDidChangeTabs(() => this.onTabs()),
+      vscode.window.tabGroups.onDidChangeTabGroups(() => this.onTabs()),
+    );
     this.start();
+  }
+
+  /**
+   * Switching to a coding-agent session's editor tab makes that session the active one, as prompting it
+   * would. Agent tabs are webviews whose view type names the agent (Claude Code's contains "claude"); the
+   * tab's label is matched to the session's title.
+   */
+  private onTabs() {
+    const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+    if (!tab || !(tab.input instanceof vscode.TabInputWebview) || !/claude/i.test(tab.input.viewType)) return;
+    const s = sessionForTab(tab.label, this.sessions);
+    if (!s) {
+      if (!this.unmatchedTabs.has(tab.label)) {
+        this.unmatchedTabs.add(tab.label);
+        this.log.info(`Tabs: "${tab.label}" (${tab.input.viewType}) matches no session's title`);
+      }
+      return;
+    }
+    const before = activeSession(this.sessions, this.tab);
+    this.tab = { sessionId: s.sessionId, at: Date.now() };
+    if (before?.sessionId === s.sessionId) return;
+    this.log.info(`Tabs: switched to "${tab.label}"; active: ${describe(s)}`);
+    this.emitter.fire(this.sessions);
   }
 
   private config() {
@@ -78,7 +109,7 @@ export class SessionWatcher implements vscode.Disposable {
   private publish(next: SessionFile[]) {
     if (JSON.stringify(next) === JSON.stringify(this.sessions)) return;
     this.sessions = next;
-    const active = activeSession(next);
+    const active = activeSession(next, this.tab);
     this.log.info(
       `Sessions: ${next.length} live; active: ${active ? describe(active) : 'none (no session has been prompted)'}`,
     );
@@ -96,13 +127,13 @@ export class SessionWatcher implements vscode.Disposable {
   dispose() {
     this.stop();
     if (this.debounce) clearTimeout(this.debounce);
-    this.configListener.dispose();
+    this.listeners.forEach(l => l.dispose());
     this.emitter.dispose();
   }
 }
 
 function describe(s: SessionFile): string {
-  const parts = [`"${s.label ?? s.sessionId.slice(0, 8)}" on ${s.repo}`];
+  const parts = [`"${displayName(s)}" on ${s.repo}`];
   if (s.epic) parts.push(`epic #${s.epic}`);
   if (s.issues?.length) parts.push(`issues ${s.issues.map(n => '#' + n).join(' ')}`);
   if (s.loose?.length) parts.push(`loose ${s.loose.join(' ')}`);

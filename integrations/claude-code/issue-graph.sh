@@ -6,9 +6,11 @@
 # As a hook it reads the hook's JSON on stdin and acts on hook_event_name:
 #   SessionStart      create the file; read the issues from the branch if cwd is a worktree
 #   UserPromptSubmit  mark this the active session; note issues the prompt mentions;
-#                     handle `/epic <N>|off` itself (blocked, so it costs no model turn)
+#                     handle `/epic <N>|off` itself (blocked, so it costs no model turn).
+#                     Prompts Claude Code sends by itself (resuming, task notifications) are ignored.
+# Each event also refreshes the session's title, which the extension matches to its editor tab.
 #   PostToolUse       when a tool touches a different worktree, or runs `gh pr create`, re-read the issues
-#   SessionEnd        remove the file
+#   SessionEnd        mark the file ended (resuming the session clears it; ended files go after a day)
 # Run directly:
 #   issue-graph.sh set-epic <session-id> <N|off>   (used by the /epic skill if the hook didn't catch it)
 #   issue-graph.sh derive <session-id> <worktree>  (background re-read, spawned by this script)
@@ -25,6 +27,12 @@ MAX_MENTIONS=10
 mkdir -p "$DIR"
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# The session's title as its tab shows it: the latest title entry in the transcript (renamed, else generated).
+title_of() {
+  [ -f "$1" ] || return 0
+  tac "$1" 2>/dev/null | grep -m1 -E '"type":"(custom-title|ai-title)"' | jq -r '.customTitle // .aiTitle // empty' 2>/dev/null
+}
 
 # owner/repo of the GitHub remote of a directory (upstream before origin), or nothing.
 repo_of() {
@@ -127,12 +135,18 @@ sid=$(field .session_id)
 event=$(field .hook_event_name)
 cwd=$(field .cwd)
 file="$DIR/$sid.json"
+title=$(title_of "$(field .transcript_path)")
 
 case "$event" in
   SessionStart)
     repo=$(repo_of "$cwd")
     [ -n "$repo" ] || exit 0
-    apply "$sid" '.repo = (.repo // $repo) | .cwd = $cwd' --arg repo "$repo" --arg cwd "$cwd"
+    # Ended sessions that nobody resumed within a day.
+    find "$DIR" -maxdepth 1 -name '*.json' -mtime +0 -exec grep -l '"endedAt"' {} + 2>/dev/null | while read -r old; do
+      rm -f "$old" "$DIR/.$(basename "$old" .json).lock"
+    done
+    apply "$sid" 'del(.endedAt) | .repo = (.repo // $repo) | .cwd = $cwd | .title = (if $title == "" then .title else $title end)' \
+      --arg repo "$repo" --arg cwd "$cwd" --arg title "$title"
     wt=$(worktree_of "$cwd")
     [ -n "$wt" ] && derive "$sid" "$wt"
     ;;
@@ -145,6 +159,10 @@ case "$event" in
         hookSpecificOutput: {hookEventName: "UserPromptSubmit", suppressOriginalPrompt: true}}'
       exit 0
     fi
+    # Prompts Claude Code sends by itself aren't the person working in this session.
+    case "$prompt" in
+      "Continue from where you left off." | "<"*) exit 0 ;;
+    esac
     repo=$(jq -r '.repo // empty' "$file" 2>/dev/null)
     [ -n "$repo" ] || repo=$(repo_of "$cwd")
     [ -n "$repo" ] || exit 0
@@ -157,11 +175,12 @@ case "$event" in
     loose=$(grep -oP '(?<![\w#&./:-])\d{4,6}(?![\w/:%-]|\.\d)' <<<"$prompt" | jq -Rn '[inputs | select(length > 0) | tonumber]')
     first_line=$(head -n1 <<<"$prompt" | cut -c1-48)
     apply "$sid" '
-      .repo = (.repo // $repo) | .lastPromptAt = $now
+      del(.endedAt) | .repo = (.repo // $repo) | .lastPromptAt = $now
+      | .title = (if $title == "" then .title else $title end)
       | .label = (.label // (if $first == "" then null else $first end))
       | .mentioned = (((.mentioned // []) + $m) | uniq | .[:$max])
       | .loose = (((.loose // []) + ($l - (.mentioned // []))) | uniq | .[:$max])' \
-      --arg repo "$repo" --arg first "$first_line" --argjson m "${mentions:-[]}" --argjson l "${loose:-[]}" \
+      --arg repo "$repo" --arg first "$first_line" --arg title "$title" --argjson m "${mentions:-[]}" --argjson l "${loose:-[]}" \
       --argjson max "$MAX_MENTIONS"
     # A PR may have been opened since we last looked.
     wt=$(jq -r '.worktree // empty' "$file")
@@ -173,6 +192,9 @@ case "$event" in
 
   PostToolUse)
     [ -f "$file" ] || exit 0
+    if [ -n "$title" ] && [ "$title" != "$(jq -r '.title // empty' "$file")" ]; then
+      apply "$sid" '.title = $title' --arg title "$title"
+    fi
     tool=$(field .tool_name)
     path=''
     force=''
@@ -199,7 +221,8 @@ case "$event" in
     ;;
 
   SessionEnd)
-    rm -f "$file" "$DIR/.$sid.lock"
+    # Keep what the session was on: a reload ends and resumes every session, and resuming clears this.
+    [ -f "$file" ] && apply "$sid" '.endedAt = $now'
     ;;
 esac
 exit 0

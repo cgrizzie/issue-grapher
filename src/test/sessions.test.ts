@@ -5,7 +5,7 @@ import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { GraphData, GraphEdge, EdgeType } from '../github';
-import { activeSession, loadSessions, parseSession, resolveFocus, SessionFile, sessionViews } from '../sessions';
+import { activeSession, loadSessions, parseSession, resolveFocus, SessionFile, sessionForTab, sessionViews } from '../sessions';
 
 /** Graph of numbered items with `[source, target, type]` links. PRs are the numbers in `prs`. */
 function graph(numbers: number[], links: [number, number, EdgeType][], prs: number[] = []): GraphData {
@@ -112,4 +112,41 @@ test('loose numbers count only when nothing stronger is known, and only open ite
   // Badges: open loose items only.
   const [v] = sessionViews([session({ loose: [11, 2, 999] })], 'o/r', withClosed);
   assert.deepEqual(v.items, ['1', '2']);
+});
+
+test('switching to a session tab counts like prompting it then, until another session is prompted later', () => {
+  const a = session({ sessionId: 'a', lastPromptAt: '2026-12-09T10:00:00Z' });
+  const b = session({ sessionId: 'b', lastPromptAt: '2026-12-09T11:00:00Z' });
+  assert.equal(activeSession([a, b])?.sessionId, 'b');
+  assert.equal(activeSession([a, b], { sessionId: 'a', at: Date.parse('2026-12-09T12:00:00Z') })?.sessionId, 'a');
+  // A prompt to b after the switch makes b active again.
+  const b2 = { ...b, lastPromptAt: '2026-12-09T13:00:00Z' };
+  assert.equal(activeSession([a, b2], { sessionId: 'a', at: Date.parse('2026-12-09T12:00:00Z') })?.sessionId, 'b');
+  // A never-prompted session becomes active by switching to it.
+  const c = session({ sessionId: 'c' });
+  assert.equal(activeSession([c], { sessionId: 'c', at: 1 })?.sessionId, 'c');
+});
+
+test('a tab label matches the session with that title, also when either is cut short', () => {
+  const a = session({ sessionId: 'a', title: 'lspd issue 9455', lastPromptAt: '2026-12-09T10:00:00Z' });
+  const b = session({ sessionId: 'b', title: 'Issue 9456 request shuffling', lastPromptAt: '2026-12-09T11:00:00Z' });
+  const c = session({ sessionId: 'c' });
+  assert.equal(sessionForTab('lspd issue 9455', [a, b, c])?.sessionId, 'a');
+  assert.equal(sessionForTab('LSPD Issue 9455 ', [a, b, c])?.sessionId, 'a');
+  assert.equal(sessionForTab('Issue 9456 request shu…', [a, b, c])?.sessionId, 'b');
+  assert.equal(sessionForTab('Claude Code', [a, b, c]), undefined);
+  assert.equal(sessionForTab('lspd', [a, b, c]), undefined); // too short to match by prefix
+  // Two sessions with the same title: the one prompted last.
+  const a2 = session({ sessionId: 'a2', title: 'lspd issue 9455', lastPromptAt: '2026-12-09T12:00:00Z' });
+  assert.equal(sessionForTab('lspd issue 9455', [a, a2])?.sessionId, 'a2');
+});
+
+test('views are named by title before label; ended sessions are not loaded', async () => {
+  const [v] = sessionViews([session({ title: 'lspd issue 9455', label: 'fix/9536-x' })], 'o/r', g);
+  assert.equal(v.label, 'lspd issue 9455');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sessions-'));
+  await fs.writeFile(path.join(dir, 'ended.json'), JSON.stringify(session({ sessionId: 'ended', endedAt: new Date().toISOString() })));
+  await fs.writeFile(path.join(dir, 'live.json'), JSON.stringify(session({ sessionId: 'live' })));
+  assert.deepEqual((await loadSessions(dir, Date.now(), 3600_000)).map(s => s.sessionId), ['live']);
+  await fs.rm(dir, { recursive: true });
 });

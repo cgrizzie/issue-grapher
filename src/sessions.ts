@@ -14,6 +14,10 @@ export interface SessionFile {
   repo: string;
   /** Short name shown in the graph, such as the branch or worktree. */
   label?: string;
+  /** The session's title as its editor tab shows it, so switching to that tab can make it the active session. */
+  title?: string;
+  /** Set when the session ended. Ended sessions are ignored; resuming one clears it. */
+  endedAt?: string;
   /** The epic the session was told it's on. Wins over anything inferred from `issues`. */
   epic?: number | null;
   /** Issues and PRs the session is working on, strongest evidence first. */
@@ -53,6 +57,8 @@ export function parseSession(text: string): SessionFile | undefined {
     sessionId: raw.sessionId,
     repo: raw.repo,
     label: typeof raw.label === 'string' && raw.label ? raw.label : undefined,
+    title: typeof raw.title === 'string' && raw.title ? raw.title : undefined,
+    endedAt: typeof raw.endedAt === 'string' && raw.endedAt ? raw.endedAt : undefined,
     epic: Number.isInteger(raw.epic) && raw.epic > 0 ? raw.epic : null,
     issues: nums(raw.issues),
     loose: nums(raw.loose),
@@ -75,7 +81,7 @@ export async function loadSessions(dir: string, now: number, maxAgeMs: number): 
   for (const name of names) {
     try {
       const s = parseSession(await fs.readFile(path.join(dir, name), 'utf8'));
-      if (s && now - lastSeen(s) <= maxAgeMs) out.push(s);
+      if (s && !s.endedAt && now - lastSeen(s) <= maxAgeMs) out.push(s);
     } catch {
       // Removed between readdir and readFile, or mid-write; the next change event picks it up.
     }
@@ -83,12 +89,19 @@ export async function loadSessions(dir: string, now: number, maxAgeMs: number): 
   return out;
 }
 
-/** The session the person prompted most recently, if any has been prompted. */
-export function activeSession(sessions: SessionFile[]): SessionFile | undefined {
+/** The person switched to a session's tab at `at` (ms), which counts like prompting it then. */
+export interface TabFocus {
+  sessionId: string;
+  at: number;
+}
+
+/** The session the person prompted, or switched to, most recently; none if no session has been either. */
+export function activeSession(sessions: SessionFile[], tab?: TabFocus): SessionFile | undefined {
   let best: SessionFile | undefined;
   let bestAt = 0;
   for (const s of sessions) {
-    const at = Date.parse(s.lastPromptAt ?? '') || 0;
+    const prompted = Date.parse(s.lastPromptAt ?? '') || 0;
+    const at = tab?.sessionId === s.sessionId ? Math.max(prompted, tab.at) : prompted;
     if (at > bestAt) {
       best = s;
       bestAt = at;
@@ -151,15 +164,38 @@ function majorityRoot(numbers: number[], graph: GraphData): string | null {
 }
 
 /** The sessions on `repo` (`owner/repo`, any case), resolved against `graph`. */
-export function sessionViews(sessions: SessionFile[], repo: string, graph: GraphData | undefined): SessionView[] {
+export function sessionViews(sessions: SessionFile[], repo: string, graph: GraphData | undefined, tab?: TabFocus): SessionView[] {
   const mine = sessions.filter(s => s.repo.toLowerCase() === repo.toLowerCase());
-  const active = activeSession(sessions);
+  const active = activeSession(sessions, tab);
   const ids = new Set(graph?.nodes.map(n => n.id) ?? []);
   return mine.map(s => {
     const focus = graph ? resolveFocus(s, graph) : null;
     const named = [...(s.epic ? [s.epic] : []), ...(s.issues ?? [])].map(String);
     const items = [...new Set([...named, ...(graph ? looseItems(s, graph) : [])])].filter(id => ids.has(id));
     if (focus && !items.includes(focus)) items.unshift(focus);
-    return { id: s.sessionId, label: s.label ?? s.sessionId.slice(0, 8), active: s === active, focus, items };
+    return { id: s.sessionId, label: displayName(s), active: s === active, focus, items };
   });
+}
+
+/** How a session is named in the graph: its title, else its label, else the start of its id. */
+export function displayName(s: SessionFile): string {
+  return s.title ?? s.label ?? s.sessionId.slice(0, 8);
+}
+
+const norm = (t: string) => t.replace(/[\u2026.]+$/, '').trim().toLowerCase();
+
+/**
+ * The session whose title an editor tab's label shows. Tabs may cut a long title short, so a label that
+ * starts a title (or the reverse) matches too. Among several matches, the one prompted last wins.
+ */
+export function sessionForTab(label: string, sessions: SessionFile[]): SessionFile | undefined {
+  const l = norm(label);
+  if (!l) return undefined;
+  const exact = sessions.filter(s => s.title && norm(s.title) === l);
+  const loose = sessions.filter(s => {
+    const t = s.title ? norm(s.title) : '';
+    return t.length >= 6 && l.length >= 6 && (t.startsWith(l) || l.startsWith(t));
+  });
+  const pool = exact.length ? exact : loose;
+  return pool.sort((a, b) => (Date.parse(b.lastPromptAt ?? '') || 0) - (Date.parse(a.lastPromptAt ?? '') || 0))[0];
 }

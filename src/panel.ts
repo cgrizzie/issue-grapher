@@ -237,7 +237,7 @@ export class IssueGraphPanel {
   /** Tells the webview which sessions work on this repo, what each names, and which one is active. */
   private postSessions() {
     const sessions = IssueGraphPanel.sessions?.sessions ?? [];
-    const views = sessionViews(sessions, keyOf(this.target), this.data);
+    const views = sessionViews(sessions, keyOf(this.target), this.data, IssueGraphPanel.sessions?.tab);
     const active = views.find(v => v.active);
     const summary = !this.data
       ? 'graph not loaded yet'

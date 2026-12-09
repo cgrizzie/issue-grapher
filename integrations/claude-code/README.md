@@ -13,6 +13,8 @@ The session's issues, strongest evidence first:
 5. `#N` and issue or PR URLs for the same repository in your prompts. The first 10 are kept.
 6. Bare 4–6 digit numbers in prompts, such as "merge 9554", unless they're part of a path, version, time or date. They go in `loose`, which the extension uses only when nothing above gives an item, and only for open items, because a bare number may be a port or a count.
 
+The hook also records the session's title (the one Claude Code shows on its tab), so switching to a session's tab makes the graph follow it. Prompts Claude Code sends by itself, such as "Continue from where you left off." on resume and task notifications, don't count as you working in the session. When a session ends, its file is marked ended rather than removed, so a reloaded window's resumed sessions keep their epic and issues; ended files nobody resumes go after a day.
+
 The worktree is the one the session works in. That's its `cwd` when that is a linked worktree, otherwise the linked worktree it last edited a file in, `cd`'d into or ran `git -C` against. The main checkout never counts, because every session working there shares its branch. The hook asks GitHub about the PR when the worktree changes, after `gh pr create`, and on a prompt at most every 15 minutes.
 
 ## Install
