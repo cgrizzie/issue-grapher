@@ -17,8 +17,8 @@
 #
 # Where the issues come from, strongest first: the epic set with /epic; the issues the branch's PR closes;
 # numbers in the branch name; the PR itself; #N or issue URLs in prompts. The extension goes from these to
-# their nearest epic.
-# extension uses only when nothing stronger is known.
+# their nearest epic. Bare numbers in prompts ("merge 9554") go in `loose`, which the extension uses only
+# when nothing stronger is known.
 set -uo pipefail
 
 DIR="${ISSUE_GRAPH_SESSIONS_DIR:-$HOME/.claude/issue-graph/sessions}"
